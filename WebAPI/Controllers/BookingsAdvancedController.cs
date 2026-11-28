@@ -468,7 +468,7 @@ namespace WebAPI.Controllers
         }
 
         // PUT: api/BookingsAdvanced/{id}/reschedule
-        // Перенос бронирования сотрудником
+        // Перенос бронирования сотрудником — длительность (часы/дни) сохраняется
         [HttpPut("{id}/reschedule")]
         public async Task<IActionResult> RescheduleBooking(Guid id, [FromBody] AdminBookingUpdateRequest request)
         {
@@ -486,32 +486,70 @@ namespace WebAPI.Controllers
                 return NotFound();
             }
 
-            // Сохраняем старые значения для уведомления
+            // Сохраняем оригинальную длительность и старые значения для уведомления
             var oldStartTime = booking.StartTime;
             var oldEndTime = booking.EndTime;
+            var originalDuration = booking.EndTime - booking.StartTime;
 
-            if (request.StartTime.HasValue)
+            // Применяем новые даты, но сохраняем длительность
+            DateTime newStartTime;
+            DateTime newEndTime;
+
+            if (request.StartTime.HasValue && request.EndTime.HasValue)
             {
-                booking.StartTime = request.StartTime.Value.ToLocalTime();
+                // Оба поля переданы — проверяем, что длительность совпадает
+                var requestedDuration = request.EndTime.Value - request.StartTime.Value;
+                if (requestedDuration != originalDuration)
+                {
+                    return BadRequest("Длительность бронирования не должна изменяться при переносе.");
+                }
+
+                newStartTime = request.StartTime.Value.ToLocalTime();
+                newEndTime = request.EndTime.Value.ToLocalTime();
+            }
+            else if (request.StartTime.HasValue)
+            {
+                // Изменён только start — вычисляем end от оригинальной длительности
+                newStartTime = request.StartTime.Value.ToLocalTime();
+                newEndTime = newStartTime + originalDuration.Value;
+            }
+            else if (request.EndTime.HasValue)
+            {
+                // Изменён только end — вычисляем start от оригинальной длительности
+                newEndTime = request.EndTime.Value.ToLocalTime();
+                newStartTime = newEndTime - originalDuration.Value;
+            }
+            else
+            {
+                // Нечего менять
+                return BadRequest("Укажите новое время начала или окончания бронирования.");
             }
 
-            if (request.EndTime.HasValue)
-            {
-                booking.EndTime = request.EndTime.Value.ToLocalTime();
-            }
+            booking.StartTime = newStartTime;
+            booking.EndTime = newEndTime;
 
-            // Валидация после обновления временных полей
-            if (booking.StartTime.HasValue &&
-                booking.EndTime.HasValue &&
-                booking.StartTime.Value >= booking.EndTime.Value)
+            // Валидация: время начала < время окончания
+            if (booking.StartTime.Value >= booking.EndTime.Value)
             {
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
             }
 
+            // Валидация: время бронирования помещения должно быть в рамках режима работы студии (10:00–21:00)
+            if (booking.RoomId.HasValue)
+            {
+                var startTimeOfDay = booking.StartTime.Value.TimeOfDay;
+                var endTimeOfDay = booking.EndTime.Value.TimeOfDay;
+                var studioOpen = new TimeSpan(10, 0, 0);
+                var studioClose = new TimeSpan(21, 0, 0);
+
+                if (startTimeOfDay < studioOpen || endTimeOfDay > studioClose)
+                {
+                    return BadRequest("Бронирование помещения возможно только в период работы студии: 10:00 – 21:00.");
+                }
+            }
+
             // Проверка пересечения: нельзя переносить в занятое время
-            if (booking.StartTime.HasValue &&
-                booking.EndTime.HasValue &&
-                (booking.RoomId.HasValue || booking.InstrumentId.HasValue))
+            if ((booking.RoomId.HasValue || booking.InstrumentId.HasValue))
             {
                 var conflicts = await HasConflictAsync(
                     bookingUidToIgnore: booking.BookingUid,
@@ -531,7 +569,7 @@ namespace WebAPI.Controllers
                 }
             }
 
-            if (booking.EndTime.HasValue && booking.EndTime.Value >= DateTime.Now)
+            if (booking.EndTime.Value >= DateTime.Now)
             {
                 booking.Status = "in progress";
             }
@@ -611,6 +649,20 @@ namespace WebAPI.Controllers
             if (booking.StartTime >= booking.EndTime)
             {
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
+            }
+
+            // Валидация: время бронирования помещения должно быть в рамках режима работы студии (10:00–21:00)
+            if (booking.RoomId.HasValue)
+            {
+                var startTimeOfDay = booking.StartTime.Value.TimeOfDay;
+                var endTimeOfDay = booking.EndTime.Value.TimeOfDay;
+                var studioOpen = new TimeSpan(10, 0, 0);
+                var studioClose = new TimeSpan(21, 0, 0);
+
+                if (startTimeOfDay < studioOpen || endTimeOfDay > studioClose)
+                {
+                    return BadRequest("Бронирование помещения возможно только в период работы студии: 10:00 – 21:00.");
+                }
             }
 
             // Проверка на конфликты
