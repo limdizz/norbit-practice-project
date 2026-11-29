@@ -482,6 +482,13 @@ function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, 
         }
     });
 
+    // Сортируем архив: от самого свежего к самому старому
+    archiveItems.sort((a, b) => {
+        const endA = getBookingEndMs(a) || 0;
+        const endB = getBookingEndMs(b) || 0;
+        return endB - endA;
+    });
+
     if (currentItems.length === 0) {
         currentContainer.innerHTML = `
             <div class="no-bookings">
