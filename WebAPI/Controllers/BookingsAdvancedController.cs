@@ -534,17 +534,23 @@ namespace WebAPI.Controllers
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
             }
 
-            // Валидация: время бронирования помещения должно быть в рамках режима работы студии (10:00–21:00)
+            // Валидация: время бронирования помещения должно быть в рамках режима работы студии
             if (booking.RoomId.HasValue)
             {
                 var startTimeOfDay = booking.StartTime.Value.TimeOfDay;
                 var endTimeOfDay = booking.EndTime.Value.TimeOfDay;
-                var studioOpen = new TimeSpan(10, 0, 0);
-                var studioClose = new TimeSpan(21, 0, 0);
+                var dayOfWeek = booking.StartTime.Value.DayOfWeek;
+                var isWeekend = dayOfWeek == DayOfWeek.Saturday || dayOfWeek == DayOfWeek.Sunday;
+
+                var studioOpen = isWeekend ? new TimeSpan(11, 0, 0) : new TimeSpan(10, 0, 0);
+                var studioClose = isWeekend ? new TimeSpan(21, 0, 0) : new TimeSpan(22, 0, 0);
 
                 if (startTimeOfDay < studioOpen || endTimeOfDay > studioClose)
                 {
-                    return BadRequest("Бронирование помещения возможно только в период работы студии: 10:00 – 21:00.");
+                    var dayType = isWeekend ? "выходного" : "рабочего";
+                    var openStr = studioOpen.ToString(@"hh\:mm");
+                    var closeStr = studioClose.ToString(@"hh\:mm");
+                    return BadRequest($"Бронирование помещения возможно только в период работы студии: {openStr} – {closeStr} ({dayType} дни).");
                 }
             }
 
@@ -651,17 +657,23 @@ namespace WebAPI.Controllers
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
             }
 
-            // Валидация: время бронирования помещения должно быть в рамках режима работы студии (10:00–21:00)
+            // Валидация: время бронирования помещения должно быть в рамках режима работы студии
             if (booking.RoomId.HasValue)
             {
                 var startTimeOfDay = booking.StartTime.Value.TimeOfDay;
                 var endTimeOfDay = booking.EndTime.Value.TimeOfDay;
-                var studioOpen = new TimeSpan(10, 0, 0);
-                var studioClose = new TimeSpan(21, 0, 0);
+                var dayOfWeek = booking.StartTime.Value.DayOfWeek;
+                var isWeekend = dayOfWeek == DayOfWeek.Saturday || dayOfWeek == DayOfWeek.Sunday;
+
+                var studioOpen = isWeekend ? new TimeSpan(11, 0, 0) : new TimeSpan(10, 0, 0);
+                var studioClose = isWeekend ? new TimeSpan(21, 0, 0) : new TimeSpan(22, 0, 0);
 
                 if (startTimeOfDay < studioOpen || endTimeOfDay > studioClose)
                 {
-                    return BadRequest("Бронирование помещения возможно только в период работы студии: 10:00 – 21:00.");
+                    var dayType = isWeekend ? "выходного" : "рабочего";
+                    var openStr = studioOpen.ToString(@"hh\:mm");
+                    var closeStr = studioClose.ToString(@"hh\:mm");
+                    return BadRequest($"Бронирование помещения возможно только в период работы студии: {openStr} – {closeStr} ({dayType} дни).");
                 }
             }
 
