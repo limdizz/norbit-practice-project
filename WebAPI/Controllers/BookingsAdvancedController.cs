@@ -534,6 +534,12 @@ namespace WebAPI.Controllers
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
             }
 
+            // Валидация: новое время не может быть в прошлом
+            if (booking.StartTime.Value < DateTime.Now)
+            {
+                return BadRequest("Нельзя перенести бронирование в прошедшее время.");
+            }
+
             // Валидация: время бронирования помещения должно быть в рамках режима работы студии
             if (booking.RoomId.HasValue)
             {
