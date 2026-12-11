@@ -66,9 +66,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             const discountPercent = activeSub.plan?.discountPercentage || activeSub.discountPercentage || 0;
 
             if (discountPercent > 0) {
-                // Используем целочисленную арифметику для избежания float-ошибок
-                const discountAmount = Math.round(currentTotal * discountPercent / 100);
-                const discountedTotal = currentTotal - discountAmount;
+                const discountedTotal = Math.round(currentTotal * (100 - discountPercent) / 100);
                 return { total: discountedTotal, discount: discountPercent };
             }
         } catch (e) {

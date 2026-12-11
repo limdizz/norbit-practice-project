@@ -565,7 +565,7 @@ async function handleBooking() {
     const discountPercent = parseInt(localStorage.getItem('userDiscount') || '0');
     const hasDiscount = discountPercent > 0;
     const discountedDailyPrice = hasDiscount
-        ? Math.round(currentInstrument.price * (1 - discountPercent / 100))
+        ? Math.round(currentInstrument.price * (100 - discountPercent) / 100)
         : currentInstrument.price;
 
     const displayData = {
@@ -583,7 +583,9 @@ async function handleBooking() {
         days: days,
         dailyPrice: discountedDailyPrice,
         originalDailyPrice: currentInstrument.price,
-        totalPrice: days * discountedDailyPrice,
+        totalPrice: discountPercent > 0
+            ? Math.round(days * currentInstrument.price * (100 - discountPercent) / 100)
+            : days * currentInstrument.price,
         originalTotal: days * currentInstrument.price,
         discountPercent: discountPercent
     };

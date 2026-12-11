@@ -728,13 +728,10 @@ async function handleBooking() {
 
     const discountPercent = parseInt(localStorage.getItem('userDiscount') || '0');
     const hasDiscount = discountPercent > 0;
-    const discountedPrice = hasDiscount
-        ? Math.round(currentRoom.price * (1 - discountPercent / 100))
-        : currentRoom.price;
 
     const equipmentTotal = getAdditionalEquipmentTotal();
     const discountedEquipmentTotal = hasDiscount
-        ? Math.round(equipmentTotal * (1 - discountPercent / 100))
+        ? Math.round(equipmentTotal * (100 - discountPercent) / 100)
         : equipmentTotal;
 
     const displayData = {
@@ -748,11 +745,17 @@ async function handleBooking() {
         date: dateStr,
         time: timeStr,
         hours: hours,
-        pricePerHour: discountedPrice,
+        pricePerHour: hasDiscount
+            ? Math.round(currentRoom.price * (100 - discountPercent) / 100)
+            : currentRoom.price,
         originalPricePerHour: currentRoom.price,
-        roomTotal: hours * discountedPrice,
+        roomTotal: hasDiscount
+            ? Math.round(hours * currentRoom.price * (100 - discountPercent) / 100)
+            : hours * currentRoom.price,
         equipmentTotal: equipmentTotal,
-        totalPrice: (hours * discountedPrice) + discountedEquipmentTotal,
+        totalPrice: (hasDiscount
+            ? Math.round(hours * currentRoom.price * (100 - discountPercent) / 100)
+            : hours * currentRoom.price) + discountedEquipmentTotal,
         originalTotal: (hours * currentRoom.price) + equipmentTotal,
         discountPercent: discountPercent,
         selectedEquipment: selectedAdditionalEquipment,
