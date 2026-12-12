@@ -413,12 +413,6 @@
     margin-top: 5px;
 }
 
-#room-price-display {
-    color: #e44d26;
-    margin: 5px 0;
-    font-size: 28px;
-}
-
 #room-status {
     text-align: center;
     margin-top: 10px;
@@ -960,8 +954,9 @@ h2 {
     font-size: 0.9em;
 }
 
-#inst-price-display {
-    color: #e44d26;
+#inst-price-display,
+#room-price-display {
+    color: black;
     margin: 5px 0;
     font-size: 28px;
     text-align: center;
@@ -976,7 +971,7 @@ h2 {
 }
 
 #total-price {
-    color: #e44d26;
+    color: black;
     font-size: 20px;
 }
 
@@ -2225,11 +2220,11 @@ body.dark-theme .card_column_buy select {
 
 body.dark-theme #room-price-display,
 body.dark-theme #inst-price-display {
-    color: #e44d26;
+    color: white;
 }
 
 body.dark-theme #total-price {
-    color: #e44d26;
+    color: white;
 }
 
 body.dark-theme #days-count {
