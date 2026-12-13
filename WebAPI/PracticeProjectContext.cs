@@ -1,10 +1,32 @@
 ﻿using System;
 using System.Collections.Generic;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using WebAPI.Models;
 using WebAPI.Procedures;
 
 namespace WebAPI;
+
+// Конвертеры объявлены ВНЕ PracticeProjectContext — так чище и не ломает структуру.
+public class UtcDateTimeConverter : ValueConverter<DateTime, DateTime>
+{
+    public UtcDateTimeConverter()
+        : base(
+            v => v.Kind == DateTimeKind.Utc ? v : v.ToUniversalTime(),
+            v => DateTime.SpecifyKind(v, DateTimeKind.Utc))
+    { }
+}
+
+public class NullableUtcDateTimeConverter : ValueConverter<DateTime?, DateTime?>
+{
+    public NullableUtcDateTimeConverter()
+        : base(
+            v => v.HasValue
+                ? (v.Value.Kind == DateTimeKind.Utc ? v.Value : v.Value.ToUniversalTime())
+                : v,
+            v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v)
+    { }
+}
 
 public partial class PracticeProjectContext : DbContext
 {
@@ -59,6 +81,8 @@ public partial class PracticeProjectContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        base.OnModelCreating(modelBuilder);
+
         modelBuilder
             .HasPostgresExtension("pgcrypto")
             .HasPostgresExtension("uuid-ossp");
@@ -522,6 +546,22 @@ public partial class PracticeProjectContext : DbContext
                 .OnDelete(DeleteBehavior.SetNull)
                 .HasConstraintName("notifications_bookings_fkey");
         });
+
+        // ===== UTC-КОНВЕРТЕРЫ ДЛЯ ВСЕХ DateTime =====
+        // При записи: DateTime с Kind != Utc конвертируется в UTC.
+        // При чтении: DateTime получает Kind = Utc, и System.Text.Json
+        // сериализует его с суффиксом "Z". Это критично для корректного
+        // отображения московского времени на фронте.
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            foreach (var property in entityType.GetProperties())
+            {
+                if (property.ClrType == typeof(DateTime))
+                    property.SetValueConverter(new UtcDateTimeConverter());
+                else if (property.ClrType == typeof(DateTime?))
+                    property.SetValueConverter(new NullableUtcDateTimeConverter());
+            }
+        }
 
         OnModelCreatingPartial(modelBuilder);
     }
