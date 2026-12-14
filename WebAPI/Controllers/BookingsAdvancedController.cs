@@ -21,13 +21,107 @@ namespace WebAPI.Controllers
             _context = context;
         }
 
+        // Строит UTC-границы московских суток: [date 00:00 МСК, date+1 00:00 МСК).
+        // date — DateTime с Kind = Unspecified (как приходит из query string).
+        private static (DateTime startUtc, DateTime endUtc) GetMoscowDayBoundsUtc(DateTime moscowDate)
+        {
+            // Берём дату (без времени), считаем её московской полуночью,
+            // переводим в UTC через таймзону студии.
+            var localDate = DateTime.SpecifyKind(moscowDate.Date, DateTimeKind.Unspecified);
+            var startLocal = TimeZoneInfo.ConvertTimeToUtc(localDate, StudioTimeZone);
+            var endLocal = TimeZoneInfo.ConvertTimeToUtc(localDate.AddDays(1), StudioTimeZone);
+            return (DateTime.SpecifyKind(startLocal, DateTimeKind.Utc),
+                    DateTime.SpecifyKind(endLocal, DateTimeKind.Utc));
+        }
+
+        // Строит UTC-границы московского интервала [date + startTime, date + endTime).
+        // date — московская дата (Unspecified), startTime/endTime — "HH:MM".
+        private static (DateTime startUtc, DateTime endUtc) GetMoscowIntervalUtc(
+            DateTime moscowDate, string startTime, string endTime)
+        {
+            var startSlot = TimeSpan.Parse(startTime);
+            var endSlot = TimeSpan.Parse(endTime);
+
+            var localDate = DateTime.SpecifyKind(moscowDate.Date, DateTimeKind.Unspecified);
+            var startLocal = localDate + startSlot;
+            var endLocal = localDate + endSlot;
+
+            var startUtc = TimeZoneInfo.ConvertTimeToUtc(startLocal, StudioTimeZone);
+            var endUtc = TimeZoneInfo.ConvertTimeToUtc(endLocal, StudioTimeZone);
+
+            return (DateTime.SpecifyKind(startUtc, DateTimeKind.Utc),
+                    DateTime.SpecifyKind(endUtc, DateTimeKind.Utc));
+        }
+
+        // ===== ТАЙМЗОНА СТУДИИ (МОСКВА, UTC+3) =====
+        private static readonly TimeZoneInfo StudioTimeZone = ResolveStudioTimeZone();
+
+        private static TimeZoneInfo ResolveStudioTimeZone()
+        {
+            if (TimeZoneInfo.TryFindSystemTimeZoneById("Europe/Moscow", out var iana))
+                return iana;
+
+            try { return TimeZoneInfo.FindSystemTimeZoneById("Russian Standard Time"); }
+            catch { /* fallthrough */ }
+
+            return TimeZoneInfo.CreateCustomTimeZone(
+                "MSK+3", TimeSpan.FromHours(3), "Moscow Standard Time", "Moscow Standard Time");
+        }
+
+        // В БД время хранится в UTC, поэтому все сравнения "сейчас" — через UtcNow.
+        private static DateTime StudioNowUtc() => DateTime.UtcNow;
+
+        // Приводит любое входящее DateTime к UTC (Kind = Utc).
+        private static DateTime NormalizeToUtc(DateTime value)
+        {
+            switch (value.Kind)
+            {
+                case DateTimeKind.Utc:
+                    return value;
+                case DateTimeKind.Local:
+                    return value.ToUniversalTime();
+                default: // Unspecified — считаем UTC
+                    return DateTime.SpecifyKind(value, DateTimeKind.Utc);
+            }
+        }
+
+        // UTC → московское время (для отображения и валидации режима работы).
+        private static DateTime UtcToStudio(DateTime utc)
+        {
+            var normalized = NormalizeToUtc(utc);
+            return TimeZoneInfo.ConvertTimeFromUtc(normalized, StudioTimeZone);
+        }
+
+        // Проверяет, что интервал [start, end) в московском времени
+        // попадает в режим работы студии и не переходит через полночь.
+        private static bool IsWithinStudioWorkingHours(DateTime studioStart, DateTime studioEnd)
+        {
+            if (studioStart.Date != studioEnd.Date)
+                return false;
+
+            var isWeekend = studioStart.DayOfWeek == DayOfWeek.Saturday
+                         || studioStart.DayOfWeek == DayOfWeek.Sunday;
+
+            var studioOpen  = isWeekend ? new TimeSpan(11, 0, 0) : new TimeSpan(10, 0, 0);
+            var studioClose = isWeekend ? new TimeSpan(21, 0, 0) : new TimeSpan(22, 0, 0);
+
+            return studioStart.TimeOfDay >= studioOpen && studioEnd.TimeOfDay <= studioClose;
+        }
+
+        private static string FormatWorkingHoursError(DateTime studioStart)
+        {
+            var isWeekend = studioStart.DayOfWeek == DayOfWeek.Saturday
+                         || studioStart.DayOfWeek == DayOfWeek.Sunday;
+            var dayType = isWeekend ? "выходного" : "рабочего";
+            var openStr  = isWeekend ? "11:00" : "10:00";
+            var closeStr = isWeekend ? "21:00" : "22:00";
+            return $"Бронирование помещения возможно только в период работы студии: {openStr} – {closeStr} ({dayType} дни).";
+        }
+
         private async Task<int> RefreshBookingStatusesByEndTimeAsync()
         {
-            // Нормализация статуса по времени окончания:
-            // - EndTime < now  => completed
-            // - EndTime >= now => in progress
-            // cancel/cancelled не трогаем.
-            var now = DateTime.Now;
+            // В БД время хранится в UTC, поэтому сравниваем с DateTime.UtcNow.
+            var now = StudioNowUtc();
 
             var bookings = await _context.BookingsAdvanceds
                 .Where(b =>
@@ -54,9 +148,8 @@ namespace WebAPI.Controllers
             return updatedCount;
         }
 
-        private async Task<bool> HasConflictAsync(Guid bookingUidToIgnore, int? roomId, int? instrumentId, DateTime startTime, DateTime endTime)
+        private async Task<bool> HasConflictAsync(Guid bookingUidToIgnore, int? roomId, int? instrumentId, DateTime startTimeUtc, DateTime endTimeUtc)
         {
-            // Исключаем отмененные бронирования и бронирование, которое переносим/обновляем
             var baseQuery = _context.BookingsAdvanceds
                 .Where(b =>
                     b.BookingUid != bookingUidToIgnore &&
@@ -65,20 +158,15 @@ namespace WebAPI.Controllers
                     b.EndTime.HasValue);
 
             if (roomId.HasValue)
-            {
                 baseQuery = baseQuery.Where(b => b.RoomId == roomId.Value);
-            }
 
             if (instrumentId.HasValue)
-            {
                 baseQuery = baseQuery.Where(b => b.InstrumentId == instrumentId.Value);
-            }
 
-            // Пересечение интервалов: [startTime, endTime) и [b.StartTime, b.EndTime)
-            // => startA < endB && endA > startB
+            // Пересечение [startTime, endTime) и [b.StartTime, b.EndTime)
             return await baseQuery.AnyAsync(b =>
-                startTime < b.EndTime!.Value &&
-                endTime > b.StartTime!.Value);
+                startTimeUtc < b.EndTime!.Value &&
+                endTimeUtc > b.StartTime!.Value);
         }
 
         // GET: api/BookingsAdvanced
@@ -90,7 +178,6 @@ namespace WebAPI.Controllers
         }
 
         // GET: api/BookingsAdvanced/admin?staffUserUid={userUid}
-        // Возвращает список бронирований для административной панели
         [HttpGet("admin")]
         public async Task<ActionResult<IEnumerable<object>>> GetBookingsForAdmin([FromQuery] Guid staffUserUid)
         {
@@ -100,9 +187,7 @@ namespace WebAPI.Controllers
                 .AnyAsync(s => s.UserUid == staffUserUid);
 
             if (!isStaff)
-            {
                 return Forbid();
-            }
 
             var bookings = await _context.BookingsAdvanceds
                 .Include(b => b.UserU)
@@ -132,7 +217,6 @@ namespace WebAPI.Controllers
         }
 
         // GET: api/BookingsAdvanced/byRoom/{roomId}
-        // Используется фронтендом для отключения занятых временных слотов
         [HttpGet("byRoom/{roomId}")]
         public async Task<ActionResult<IEnumerable<object>>> GetBookingsByRoom([FromRoute] int roomId)
         {
@@ -155,7 +239,6 @@ namespace WebAPI.Controllers
         }
 
         // GET: api/BookingsAdvanced/byInstrument/{instrumentId}
-        // Используется фронтендом для отключения занятых дат
         [HttpGet("byInstrument/{instrumentId}")]
         public async Task<ActionResult<IEnumerable<object>>> GetBookingsByInstrument([FromRoute] int instrumentId)
         {
@@ -185,9 +268,7 @@ namespace WebAPI.Controllers
             var bookingsAdvanced = await _context.BookingsAdvanceds.FindAsync(id);
 
             if (bookingsAdvanced == null)
-            {
                 return NotFound();
-            }
 
             return bookingsAdvanced;
         }
@@ -198,29 +279,27 @@ namespace WebAPI.Controllers
             [FromQuery] DateTime date,
             [FromQuery] string type)
         {
-            var startOfDay = date.Date;
-            var endOfDay = date.Date.AddDays(1);
+            // date — московская дата (как её выбрал пользователь).
+            // Строим UTC-границы московских суток: [date 00:00 МСК, date+1 00:00 МСК).
+            var (startOfDayUtc, endOfDayUtc) = GetMoscowDayBoundsUtc(date);
 
             if (type == "instrument")
             {
-                // Все арендуемые инструменты
                 var allInstruments = await _context.Equipment
                     .Where(e => e.IsRentable == true)
                     .Select(e => e.EquipmentId)
                     .ToListAsync();
 
-                // Занятые инструменты на выбранную дату
                 var busyInstrumentIds = await _context.BookingsAdvanceds
                     .Where(b => b.InstrumentId.HasValue &&
                                 b.Status != "cancelled" &&
-                                b.StartTime < endOfDay &&
-                                b.EndTime > startOfDay)
+                                b.StartTime < endOfDayUtc &&
+                                b.EndTime > startOfDayUtc)
                     .Select(b => b.InstrumentId.Value)
                     .Distinct()
                     .ToListAsync();
 
                 var availableIds = allInstruments.Except(busyInstrumentIds).ToList();
-
                 return Ok(new { date, type, availableIds });
             }
             else if (type == "room")
@@ -232,14 +311,13 @@ namespace WebAPI.Controllers
                 var busyRoomIds = await _context.BookingsAdvanceds
                     .Where(b => b.RoomId.HasValue &&
                                 b.Status != "cancelled" &&
-                                b.StartTime < endOfDay &&
-                                b.EndTime > startOfDay)
+                                b.StartTime < endOfDayUtc &&
+                                b.EndTime > startOfDayUtc)
                     .Select(b => b.RoomId.Value)
                     .Distinct()
                     .ToListAsync();
 
                 var availableIds = allRooms.Except(busyRoomIds).ToList();
-
                 return Ok(new { date, type, availableIds });
             }
 
@@ -253,43 +331,35 @@ namespace WebAPI.Controllers
             [FromQuery] string startTime,
             [FromQuery] string endTime)
         {
-            var startOfDay = date.Date;
-            var endOfDay = date.Date.AddDays(1);
-            
-            // Парсим время
-            var startSlot = TimeSpan.Parse(startTime);
-            var endSlot = TimeSpan.Parse(endTime);
-            
-            var requestedStart = startOfDay + startSlot;
-            var requestedEnd = startOfDay + endSlot;
-            
-            // Все помещения
+            // date — московская дата, startTime/endTime — московское время.
+            // Строим UTC-границы запрошенного интервала.
+            var (requestedStartUtc, requestedEndUtc) = GetMoscowIntervalUtc(date, startTime, endTime);
+
             var allRooms = await _context.Rooms
                 .Select(r => new { r.RoomId, r.Name, r.RoomTypeId })
                 .ToListAsync();
-            
-            // Занятые помещения на выбранный временной слот
+
             var busyRoomIds = await _context.BookingsAdvanceds
                 .Where(b => b.RoomId.HasValue &&
                             b.Status != "cancelled" &&
-                            b.StartTime < requestedEnd &&
-                            b.EndTime > requestedStart)
+                            b.StartTime < requestedEndUtc &&
+                            b.EndTime > requestedStartUtc)
                 .Select(b => b.RoomId.Value)
                 .Distinct()
                 .ToListAsync();
-            
+
             var availableRooms = allRooms
                 .Where(r => !busyRoomIds.Contains(r.RoomId))
                 .Select(r => new { r.RoomId, r.Name, r.RoomTypeId })
                 .ToList();
-            
-            return Ok(new 
-            { 
-                date, 
-                startTime, 
-                endTime, 
+
+            return Ok(new
+            {
+                date,
+                startTime,
+                endTime,
                 availableRoomIds = availableRooms.Select(r => r.RoomId).ToList(),
-                availableRooms 
+                availableRooms
             });
         }
 
@@ -307,8 +377,7 @@ namespace WebAPI.Controllers
                     b.UserUid,
                     b.RoomId,
                     b.InstrumentId,
-                    
-                    // --- НОВОЕ ПОЛЕ: передаем ID дополнительного оборудования ---
+
                     ExtraEquipmentIds = _context.BookingEquipments
                         .Where(be => be.BookingUid == b.BookingUid)
                         .Select(be => be.EquipmentId)
@@ -334,31 +403,59 @@ namespace WebAPI.Controllers
         }
 
         // PUT: api/BookingsAdvanced/5
-        // To protect from overposting attacks, see https://go.microsoft.com/fwlink/?linkid=2123754
         [HttpPut("{id}")]
         public async Task<IActionResult> PutBookingsAdvanced(Guid id, BookingsAdvanced bookingsAdvanced)
         {
             if (id != bookingsAdvanced.BookingUid)
-            {
                 return BadRequest();
-            }
 
-            // Валидация: время начала не должно быть позже или равно времени окончания
-            if (bookingsAdvanced.StartTime.HasValue &&
-                bookingsAdvanced.EndTime.HasValue &&
-                bookingsAdvanced.StartTime.Value >= bookingsAdvanced.EndTime.Value)
+            if (bookingsAdvanced.StartTime.HasValue && bookingsAdvanced.EndTime.HasValue
+                && bookingsAdvanced.StartTime.Value >= bookingsAdvanced.EndTime.Value)
             {
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
             }
 
-            // Пересчет статуса: считаем актуальным, пока EndTime не прошел
-            if (bookingsAdvanced.EndTime.HasValue && bookingsAdvanced.EndTime.Value >= DateTime.Now)
+            // Нормализация в UTC
+            if (bookingsAdvanced.StartTime.HasValue)
+                bookingsAdvanced.StartTime = NormalizeToUtc(bookingsAdvanced.StartTime.Value);
+            if (bookingsAdvanced.EndTime.HasValue)
+                bookingsAdvanced.EndTime = NormalizeToUtc(bookingsAdvanced.EndTime.Value);
+
+            // Валидация режима работы для помещений
+            if (bookingsAdvanced.RoomId.HasValue
+                && bookingsAdvanced.StartTime.HasValue
+                && bookingsAdvanced.EndTime.HasValue)
             {
-                bookingsAdvanced.Status = "in progress";
+                var studioStart = UtcToStudio(bookingsAdvanced.StartTime.Value);
+                var studioEnd = UtcToStudio(bookingsAdvanced.EndTime.Value);
+                if (!IsWithinStudioWorkingHours(studioStart, studioEnd))
+                    return BadRequest(FormatWorkingHoursError(studioStart));
             }
-            else if (bookingsAdvanced.EndTime.HasValue)
+
+            // Проверка конфликтов
+            if (bookingsAdvanced.StartTime.HasValue && bookingsAdvanced.EndTime.HasValue
+                && (bookingsAdvanced.RoomId.HasValue || bookingsAdvanced.InstrumentId.HasValue))
             {
-                bookingsAdvanced.Status = "completed";
+                var conflicts = await HasConflictAsync(
+                    bookingUidToIgnore: bookingsAdvanced.BookingUid,
+                    roomId: bookingsAdvanced.RoomId,
+                    instrumentId: bookingsAdvanced.InstrumentId,
+                    startTimeUtc: bookingsAdvanced.StartTime.Value,
+                    endTimeUtc: bookingsAdvanced.EndTime.Value);
+
+                if (conflicts)
+                {
+                    if (bookingsAdvanced.RoomId.HasValue)
+                        return Conflict("Помещение уже занято на выбранное время.");
+                    return Conflict("Инструмент уже занят на выбранное время.");
+                }
+            }
+
+            if (bookingsAdvanced.EndTime.HasValue)
+            {
+                bookingsAdvanced.Status = bookingsAdvanced.EndTime.Value >= StudioNowUtc()
+                    ? "in progress"
+                    : "completed";
             }
 
             _context.Entry(bookingsAdvanced).State = EntityState.Modified;
@@ -370,13 +467,8 @@ namespace WebAPI.Controllers
             catch (DbUpdateConcurrencyException)
             {
                 if (!BookingsAdvancedExists(id))
-                {
                     return NotFound();
-                }
-                else
-                {
-                    throw;
-                }
+                throw;
             }
 
             return NoContent();
@@ -390,7 +482,6 @@ namespace WebAPI.Controllers
         }
 
         // PUT: api/BookingsAdvanced/{id}/cancel
-        // Отмена бронирования сотрудником
         [HttpPut("{id}/cancel")]
         public async Task<IActionResult> CancelBooking(Guid id, [FromBody] AdminBookingUpdateRequest request)
         {
@@ -398,17 +489,12 @@ namespace WebAPI.Controllers
                 .AnyAsync(s => s.UserUid == request.StaffUserUid);
 
             if (!isStaff)
-            {
                 return Forbid();
-            }
 
             var booking = await _context.BookingsAdvanceds.FindAsync(id);
             if (booking == null)
-            {
                 return NotFound();
-            }
 
-            // Сохраняем информацию для уведомления
             var roomName = "";
             var instrumentName = "";
             if (booking.RoomId.HasValue)
@@ -424,10 +510,14 @@ namespace WebAPI.Controllers
 
             var itemType = booking.RoomId.HasValue ? "помещения" : "инструмента";
             var itemName = string.IsNullOrWhiteSpace(roomName) ? instrumentName : roomName;
-            var startTimeStr = booking.StartTime?.ToString("dd.MM.yyyy HH:mm") ?? "";
-            var endTimeStr = booking.EndTime?.ToString("dd.MM.yyyy HH:mm") ?? "";
 
-            // Меняем статус
+            var startTimeStr = booking.StartTime.HasValue
+                ? UtcToStudio(booking.StartTime.Value).ToString("dd.MM.yyyy HH:mm")
+                : "";
+            var endTimeStr = booking.EndTime.HasValue
+                ? UtcToStudio(booking.EndTime.Value).ToString("dd.MM.yyyy HH:mm")
+                : "";
+
             booking.Status = "cancelled";
             await _context.SaveChangesAsync();
 
@@ -445,30 +535,38 @@ namespace WebAPI.Controllers
                     subscription.SessionsRemaining = (subscription.SessionsRemaining ?? 0) + 1;
                     subscription.IsActive = true;
                     await _context.SaveChangesAsync();
-                    Console.WriteLine($"Возвращён сеанс абонемента {subscription.SubscriptionUid}: осталось {subscription.SessionsRemaining}");
                 }
             }
 
-            // === СОЗДАНИЕ УВЕДОМЛЕНИЯ ОБ ОТМЕНЕ БРОНИРОВАНИЯ ===
-            var cancellationNotification = new Notification
+            // === УВЕДОМЛЕНИЕ ===
+            if (booking.UserUid.HasValue)
             {
-                UserUid = booking.UserUid.Value,
-                BookingUid = booking.BookingUid,
-                NotificationType = "booking_cancelled",
-                Title = "Бронирование отменено",
-                Message = $"Ваше бронирование {itemType} \"{itemName}\" на {startTimeStr} – {endTimeStr} было отменено администратором.",
-                CreatedAt = DateTime.Now,
-                IsRead = false
-            };
+                try
+                {
+                    var cancellationNotification = new Notification
+                    {
+                        UserUid = booking.UserUid.Value,
+                        BookingUid = booking.BookingUid,
+                        NotificationType = "booking_cancelled",
+                        Title = "Бронирование отменено",
+                        Message = $"Ваше бронирование {itemType} \"{itemName}\" на {startTimeStr} – {endTimeStr} было отменено администратором.",
+                        CreatedAt = StudioNowUtc(),
+                        IsRead = false
+                    };
 
-            _context.Notifications.Add(cancellationNotification);
-            await _context.SaveChangesAsync();
+                    _context.Notifications.Add(cancellationNotification);
+                    await _context.SaveChangesAsync();
+                }
+                catch (Exception)
+                {
+                    // Отмена уже сохранена; ошибка уведомления не должна ломать ответ.
+                }
+            }
 
             return NoContent();
         }
 
         // PUT: api/BookingsAdvanced/{id}/reschedule
-        // Перенос бронирования сотрудником — длительность (часы/дни) сохраняется
         [HttpPut("{id}/reschedule")]
         public async Task<IActionResult> RescheduleBooking(Guid id, [FromBody] AdminBookingUpdateRequest request)
         {
@@ -476,156 +574,134 @@ namespace WebAPI.Controllers
                 .AnyAsync(s => s.UserUid == request.StaffUserUid);
 
             if (!isStaff)
-            {
                 return Forbid();
-            }
 
             var booking = await _context.BookingsAdvanceds.FindAsync(id);
             if (booking == null)
-            {
                 return NotFound();
-            }
 
-            // Сохраняем оригинальную длительность и старые значения для уведомления
-            var oldStartTime = booking.StartTime;
-            var oldEndTime = booking.EndTime;
-            var originalDuration = booking.EndTime - booking.StartTime;
+            if (!booking.StartTime.HasValue || !booking.EndTime.HasValue)
+                return BadRequest("У бронирования не заданы StartTime/EndTime.");
 
-            // Применяем новые даты, но сохраняем длительность
-            DateTime newStartTime;
-            DateTime newEndTime;
+            var oldStartTimeUtc = booking.StartTime.Value;
+            var oldEndTimeUtc = booking.EndTime.Value;
+            var originalDuration = oldEndTimeUtc - oldStartTimeUtc;
+
+            DateTime newStartUtc;
+            DateTime newEndUtc;
 
             if (request.StartTime.HasValue && request.EndTime.HasValue)
             {
-                // Оба поля переданы — проверяем, что длительность совпадает
-                var requestedDuration = request.EndTime.Value - request.StartTime.Value;
-                if (requestedDuration != originalDuration)
-                {
-                    return BadRequest("Длительность бронирования не должна изменяться при переносе.");
-                }
+                var requestedStartUtc = NormalizeToUtc(request.StartTime.Value);
+                var requestedEndUtc = NormalizeToUtc(request.EndTime.Value);
+                var requestedDuration = requestedEndUtc - requestedStartUtc;
 
-                newStartTime = request.StartTime.Value.ToLocalTime();
-                newEndTime = request.EndTime.Value.ToLocalTime();
+                if (Math.Abs((requestedDuration - originalDuration).TotalSeconds) > 1)
+                    return BadRequest("Длительность бронирования не должна изменяться при переносе.");
+
+                newStartUtc = requestedStartUtc;
+                newEndUtc = requestedEndUtc;
             }
             else if (request.StartTime.HasValue)
             {
-                // Изменён только start — вычисляем end от оригинальной длительности
-                newStartTime = request.StartTime.Value.ToLocalTime();
-                newEndTime = newStartTime + originalDuration.Value;
+                newStartUtc = NormalizeToUtc(request.StartTime.Value);
+                newEndUtc = newStartUtc + originalDuration;
             }
             else if (request.EndTime.HasValue)
             {
-                // Изменён только end — вычисляем start от оригинальной длительности
-                newEndTime = request.EndTime.Value.ToLocalTime();
-                newStartTime = newEndTime - originalDuration.Value;
+                newEndUtc = NormalizeToUtc(request.EndTime.Value);
+                newStartUtc = newEndUtc - originalDuration;
             }
             else
             {
-                // Нечего менять
                 return BadRequest("Укажите новое время начала или окончания бронирования.");
             }
 
-            booking.StartTime = newStartTime;
-            booking.EndTime = newEndTime;
-
-            // Валидация: время начала < время окончания
-            if (booking.StartTime.Value >= booking.EndTime.Value)
-            {
+            if (newStartUtc >= newEndUtc)
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
-            }
 
-            // Валидация: новое время не может быть в прошлом
-            if (booking.StartTime.Value < DateTime.Now)
-            {
+            if (newStartUtc < StudioNowUtc())
                 return BadRequest("Нельзя перенести бронирование в прошедшее время.");
-            }
 
-            // Валидация: время бронирования помещения должно быть в рамках режима работы студии
+            // Валидация режима работы для помещений
             if (booking.RoomId.HasValue)
             {
-                var startTimeOfDay = booking.StartTime.Value.TimeOfDay;
-                var endTimeOfDay = booking.EndTime.Value.TimeOfDay;
-                var dayOfWeek = booking.StartTime.Value.DayOfWeek;
-                var isWeekend = dayOfWeek == DayOfWeek.Saturday || dayOfWeek == DayOfWeek.Sunday;
+                var studioStart = UtcToStudio(newStartUtc);
+                var studioEnd = UtcToStudio(newEndUtc);
 
-                var studioOpen = isWeekend ? new TimeSpan(11, 0, 0) : new TimeSpan(10, 0, 0);
-                var studioClose = isWeekend ? new TimeSpan(21, 0, 0) : new TimeSpan(22, 0, 0);
-
-                if (startTimeOfDay < studioOpen || endTimeOfDay > studioClose)
-                {
-                    var dayType = isWeekend ? "выходного" : "рабочего";
-                    var openStr = studioOpen.ToString(@"hh\:mm");
-                    var closeStr = studioClose.ToString(@"hh\:mm");
-                    return BadRequest($"Бронирование помещения возможно только в период работы студии: {openStr} – {closeStr} ({dayType} дни).");
-                }
+                if (!IsWithinStudioWorkingHours(studioStart, studioEnd))
+                    return BadRequest(FormatWorkingHoursError(studioStart));
             }
 
-            // Проверка пересечения: нельзя переносить в занятое время
-            if ((booking.RoomId.HasValue || booking.InstrumentId.HasValue))
+            // Проверка конфликтов
+            if (booking.RoomId.HasValue || booking.InstrumentId.HasValue)
             {
                 var conflicts = await HasConflictAsync(
                     bookingUidToIgnore: booking.BookingUid,
                     roomId: booking.RoomId,
                     instrumentId: booking.InstrumentId,
-                    startTime: booking.StartTime.Value,
-                    endTime: booking.EndTime.Value);
+                    startTimeUtc: newStartUtc,
+                    endTimeUtc: newEndUtc);
 
                 if (conflicts)
                 {
                     if (booking.RoomId.HasValue)
-                    {
                         return Conflict("Помещение уже занято на выбранное время.");
-                    }
-
                     return Conflict("Инструмент уже занят на выбранное время.");
                 }
             }
 
-            if (booking.EndTime.Value >= DateTime.Now)
-            {
-                booking.Status = "in progress";
-            }
-            else
-            {
-                booking.Status = "completed";
-            }
+            booking.StartTime = newStartUtc;
+            booking.EndTime = newEndUtc;
+            booking.Status = newEndUtc >= StudioNowUtc() ? "in progress" : "completed";
 
             await _context.SaveChangesAsync();
 
-            // === СОЗДАНИЕ УВЕДОМЛЕНИЯ О ПЕРЕНОСЕ БРОНИРОВАНИЯ ===
-            var roomName = "";
-            var instrumentName = "";
-            if (booking.RoomId.HasValue)
+            // === УВЕДОМЛЕНИЕ (в московском времени) ===
+            if (booking.UserUid.HasValue)
             {
-                var room = await _context.Rooms.FindAsync(booking.RoomId);
-                roomName = room?.Name ?? "Помещение";
+                try
+                {
+                    var roomName = "";
+                    var instrumentName = "";
+                    if (booking.RoomId.HasValue)
+                    {
+                        var room = await _context.Rooms.FindAsync(booking.RoomId);
+                        roomName = room?.Name ?? "Помещение";
+                    }
+                    else if (booking.InstrumentId.HasValue)
+                    {
+                        var instrument = await _context.Equipment.FindAsync(booking.InstrumentId);
+                        instrumentName = instrument?.Name ?? "Инструмент";
+                    }
+
+                    var itemType = booking.RoomId.HasValue ? "помещения" : "инструмента";
+                    var itemName = string.IsNullOrWhiteSpace(roomName) ? instrumentName : roomName;
+
+                    var oldStartStr = UtcToStudio(oldStartTimeUtc).ToString("dd.MM.yyyy HH:mm");
+                    var oldEndStr = UtcToStudio(oldEndTimeUtc).ToString("dd.MM.yyyy HH:mm");
+                    var newStartStr = UtcToStudio(newStartUtc).ToString("dd.MM.yyyy HH:mm");
+                    var newEndStr = UtcToStudio(newEndUtc).ToString("dd.MM.yyyy HH:mm");
+
+                    var rescheduleNotification = new Notification
+                    {
+                        UserUid = booking.UserUid.Value,
+                        BookingUid = booking.BookingUid,
+                        NotificationType = "booking_rescheduled",
+                        Title = "Бронирование перенесено",
+                        Message = $"Ваше бронирование {itemType} \"{itemName}\" перенесено с {oldStartStr} – {oldEndStr} на {newStartStr} – {newEndStr}.",
+                        CreatedAt = StudioNowUtc(),
+                        IsRead = false
+                    };
+
+                    _context.Notifications.Add(rescheduleNotification);
+                    await _context.SaveChangesAsync();
+                }
+                catch (Exception)
+                {
+                    // Перенос уже сохранён; ошибка уведомления не должна ломать ответ.
+                }
             }
-            else if (booking.InstrumentId.HasValue)
-            {
-                var instrument = await _context.Equipment.FindAsync(booking.InstrumentId);
-                instrumentName = instrument?.Name ?? "Инструмент";
-            }
-
-            var itemType = booking.RoomId.HasValue ? "помещения" : "инструмента";
-            var itemName = string.IsNullOrWhiteSpace(roomName) ? instrumentName : roomName;
-            var oldStartTimeStr = oldStartTime?.ToString("dd.MM.yyyy HH:mm") ?? "";
-            var oldEndTimeStr = oldEndTime?.ToString("dd.MM.yyyy HH:mm") ?? "";
-            var newStartTimeStr = booking.StartTime?.ToString("dd.MM.yyyy HH:mm") ?? "";
-            var newEndTimeStr = booking.EndTime?.ToString("dd.MM.yyyy HH:mm") ?? "";
-
-            var rescheduleNotification = new Notification
-            {
-                UserUid = booking.UserUid.Value,
-                BookingUid = booking.BookingUid,
-                NotificationType = "booking_rescheduled",
-                Title = "Бронирование перенесено",
-                Message = $"Ваше бронирование {itemType} \"{itemName}\" перенесено с {oldStartTimeStr} – {oldEndTimeStr} на {newStartTimeStr} – {newEndTimeStr}.",
-                CreatedAt = DateTime.Now,
-                IsRead = false
-            };
-
-            _context.Notifications.Add(rescheduleNotification);
-            await _context.SaveChangesAsync();
 
             return NoContent();
         }
@@ -641,58 +717,47 @@ namespace WebAPI.Controllers
         }
 
         // POST: api/BookingsAdvanced
-        // To protect from overposting attacks, see https://go.microsoft.com/fwlink/?linkid=2123754
         [HttpPost]
         public async Task<ActionResult<object>> PostBookingsAdvanced([FromBody] CreateBookingRequest request)
         {
-            // 1. Инициализация бронирования
+            // Приводим входные данные к UTC
+            var startUtc = NormalizeToUtc(request.StartTime);
+            var endUtc = NormalizeToUtc(request.EndTime);
+
             var booking = new BookingsAdvanced
             {
                 BookingUid = Guid.NewGuid(),
                 UserUid = request.UserUid,
                 RoomId = request.RoomId,
                 InstrumentId = request.InstrumentId,
-                StartTime = request.StartTime.ToLocalTime(),
-                EndTime = request.EndTime.ToLocalTime(),
-                CreationDate = DateTime.Now
+                StartTime = startUtc,
+                EndTime = endUtc,
+                CreationDate = StudioNowUtc()
             };
 
-            // Валидация времени
             if (booking.StartTime >= booking.EndTime)
-            {
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
-            }
 
-            // Валидация: время бронирования помещения должно быть в рамках режима работы студии
+            // Валидация режима работы для помещений
             if (booking.RoomId.HasValue)
             {
-                var startTimeOfDay = booking.StartTime.Value.TimeOfDay;
-                var endTimeOfDay = booking.EndTime.Value.TimeOfDay;
-                var dayOfWeek = booking.StartTime.Value.DayOfWeek;
-                var isWeekend = dayOfWeek == DayOfWeek.Saturday || dayOfWeek == DayOfWeek.Sunday;
+                var studioStart = UtcToStudio(booking.StartTime.Value);
+                var studioEnd = UtcToStudio(booking.EndTime.Value);
 
-                var studioOpen = isWeekend ? new TimeSpan(11, 0, 0) : new TimeSpan(10, 0, 0);
-                var studioClose = isWeekend ? new TimeSpan(21, 0, 0) : new TimeSpan(22, 0, 0);
-
-                if (startTimeOfDay < studioOpen || endTimeOfDay > studioClose)
-                {
-                    var dayType = isWeekend ? "выходного" : "рабочего";
-                    var openStr = studioOpen.ToString(@"hh\:mm");
-                    var closeStr = studioClose.ToString(@"hh\:mm");
-                    return BadRequest($"Бронирование помещения возможно только в период работы студии: {openStr} – {closeStr} ({dayType} дни).");
-                }
+                if (!IsWithinStudioWorkingHours(studioStart, studioEnd))
+                    return BadRequest(FormatWorkingHoursError(studioStart));
             }
 
-            // Проверка на конфликты
-            if (booking.StartTime.HasValue && booking.EndTime.HasValue &&
-                (booking.RoomId.HasValue || booking.InstrumentId.HasValue))
+            // Проверка конфликтов
+            if (booking.StartTime.HasValue && booking.EndTime.HasValue
+                && (booking.RoomId.HasValue || booking.InstrumentId.HasValue))
             {
                 var conflicts = await HasConflictAsync(
                     bookingUidToIgnore: booking.BookingUid,
                     roomId: booking.RoomId,
                     instrumentId: booking.InstrumentId,
-                    startTime: booking.StartTime.Value,
-                    endTime: booking.EndTime.Value);
+                    startTimeUtc: booking.StartTime.Value,
+                    endTimeUtc: booking.EndTime.Value);
 
                 if (conflicts)
                 {
@@ -702,7 +767,7 @@ namespace WebAPI.Controllers
                 }
             }
 
-            booking.Status = booking.EndTime >= DateTime.Now ? "in progress" : "completed";
+            booking.Status = booking.EndTime >= StudioNowUtc() ? "in progress" : "completed";
 
             // Назначение сотрудника
             if (booking.StaffUid == null)
@@ -712,17 +777,15 @@ namespace WebAPI.Controllers
                     .FirstOrDefaultAsync();
 
                 if (randomStaff != null)
-                {
                     booking.StaffUid = randomStaff.StaffUid;
-                }
             }
 
-            // === ЛОГИКА АБОНЕМЕНТА (SUBSCRIPTION) ===
+            // === ЛОГИКА АБОНЕМЕНТА ===
             var subscription = await _context.UserSubscriptionsAdvanceds
-                .FirstOrDefaultAsync(s => s.UserUid == request.UserUid && 
-                                        s.IsActive == true && 
-                                        s.SessionsRemaining > 0 && 
-                                        s.ValidUntil > DateTime.Now);
+                .FirstOrDefaultAsync(s => s.UserUid == request.UserUid &&
+                                        s.IsActive == true &&
+                                        s.SessionsRemaining > 0 &&
+                                        s.ValidUntil > StudioNowUtc());
 
             decimal discountFactor = 1.0m;
             Guid? usedSubscriptionUid = null;
@@ -731,18 +794,14 @@ namespace WebAPI.Controllers
             {
                 var plan = await _context.SubscriptionPlans.FindAsync(subscription.PlanId);
                 if (plan != null)
-                {
                     discountFactor = 1 - (plan.DiscountPercentage / 100.0m);
-                }
 
-                // Списываем сеанс
                 subscription.SessionsRemaining -= 1;
                 if (subscription.SessionsRemaining <= 0) subscription.IsActive = false;
-                
                 usedSubscriptionUid = subscription.SubscriptionUid;
             }
 
-            // === СОЗДАНИЕ СЧЁТА ===
+            // === СЧЁТ ===
             var bill = new BillsAdvanced
             {
                 BillUid = Guid.NewGuid(),
@@ -750,7 +809,7 @@ namespace WebAPI.Controllers
                 UserUid = booking.UserUid,
                 TotalSum = 0,
                 PaymentStatus = "not paid",
-                CreationDate = DateTime.Now,
+                CreationDate = StudioNowUtc(),
                 SubscriptionUsed = subscription != null,
                 SubscriptionUid = usedSubscriptionUid
             };
@@ -760,47 +819,57 @@ namespace WebAPI.Controllers
 
             await _context.SaveChangesAsync();
 
-            // === СОЗДАНИЕ УВЕДОМЛЕНИЯ О НОВОМ БРОНИРОВАНИИ ===
-            var roomName = "";
-            var instrumentName = "";
-            if (booking.RoomId.HasValue)
+            // === УВЕДОМЛЕНИЕ ===
+            if (booking.UserUid.HasValue)
             {
-                var room = await _context.Rooms.FindAsync(booking.RoomId);
-                roomName = room?.Name ?? "Помещение";
+                try
+                {
+                    var roomName = "";
+                    var instrumentName = "";
+                    if (booking.RoomId.HasValue)
+                    {
+                        var room = await _context.Rooms.FindAsync(booking.RoomId);
+                        roomName = room?.Name ?? "Помещение";
+                    }
+                    else if (booking.InstrumentId.HasValue)
+                    {
+                        var instrument = await _context.Equipment.FindAsync(booking.InstrumentId);
+                        instrumentName = instrument?.Name ?? "Инструмент";
+                    }
+
+                    var itemType = booking.RoomId.HasValue ? "помещения" : "инструмента";
+                    var itemName = string.IsNullOrWhiteSpace(roomName) ? instrumentName : roomName;
+                    var startStr = UtcToStudio(booking.StartTime.Value).ToString("dd.MM.yyyy HH:mm");
+                    var endStr = UtcToStudio(booking.EndTime.Value).ToString("dd.MM.yyyy HH:mm");
+
+                    var notification = new Notification
+                    {
+                        UserUid = booking.UserUid.Value,
+                        BookingUid = booking.BookingUid,
+                        NotificationType = "new_booking",
+                        Title = "Бронирование подтверждено",
+                        Message = $"Ваше бронирование {itemType} \"{itemName}\" на {startStr} – {endStr} успешно создано.",
+                        CreatedAt = StudioNowUtc(),
+                        IsRead = false
+                    };
+
+                    _context.Notifications.Add(notification);
+                    await _context.SaveChangesAsync();
+                }
+                catch (Exception)
+                {
+                    // Бронь уже создана; ошибка уведомления не должна ломать ответ.
+                }
             }
-            else if (booking.InstrumentId.HasValue)
-            {
-                var instrument = await _context.Equipment.FindAsync(booking.InstrumentId);
-                instrumentName = instrument?.Name ?? "Инструмент";
-            }
 
-            var itemType = booking.RoomId.HasValue ? "помещения" : "инструмента";
-            var itemName = string.IsNullOrWhiteSpace(roomName) ? instrumentName : roomName;
-            var startTimeStr = booking.StartTime?.ToString("dd.MM.yyyy HH:mm") ?? "";
-            var endTimeStr = booking.EndTime?.ToString("dd.MM.yyyy HH:mm") ?? "";
-
-            var notification = new Notification
-            {
-                UserUid = booking.UserUid.Value,
-                BookingUid = booking.BookingUid,
-                NotificationType = "new_booking",
-                Title = "Бронирование подтверждено",
-                Message = $"Ваше бронирование {itemType} \"{itemName}\" на {startTimeStr} – {endTimeStr} успешно создано.",
-                CreatedAt = DateTime.Now,
-                IsRead = false
-            };
-
-            _context.Notifications.Add(notification);
-            await _context.SaveChangesAsync();
-
-            // === ДОБАВЛЕНИЕ ОБОРУДОВАНИЯ ===
+            // === ОБОРУДОВАНИЕ ===
             if (request.SelectedEquipment != null && request.SelectedEquipment.Any())
             {
                 var uniqueIds = request.SelectedEquipment.Distinct().ToList();
-                var equipmentLinks = uniqueIds.Select(id => new BookingEquipment
+                var equipmentLinks = uniqueIds.Select(eid => new BookingEquipment
                 {
                     BookingUid = booking.BookingUid,
-                    EquipmentId = id,
+                    EquipmentId = eid,
                     Quantity = 1
                 }).ToList();
 
@@ -808,11 +877,10 @@ namespace WebAPI.Controllers
                 await _context.SaveChangesAsync();
             }
 
-            // === РАСЧЕТ СТОИМОСТИ С УЧЕТОМ СКИДКИ ===
+            // === РАСЧЁТ СТОИМОСТИ ===
             var billItems = new List<BillItemsAdvanced>();
             decimal totalSum = 0;
 
-            // 1. Основная позиция (Комната/Инструмент)
             if (booking.RoomId.HasValue)
             {
                 var room = await _context.Rooms
@@ -863,7 +931,6 @@ namespace WebAPI.Controllers
                 }
             }
 
-            // 2. Дополнительное оборудование (скидка распространяется на каждый пункт счёта)
             var addedEquipment = await _context.BookingEquipments
                 .Where(be => be.BookingUid == booking.BookingUid)
                 .Include(be => be.Equipment)
@@ -890,7 +957,6 @@ namespace WebAPI.Controllers
                 });
             }
 
-            // Обновление итоговой суммы
             bill.TotalSum = totalSum;
             _context.BillItemsAdvanceds.AddRange(billItems);
             await _context.SaveChangesAsync();
@@ -911,11 +977,8 @@ namespace WebAPI.Controllers
         {
             var bookingsAdvanced = await _context.BookingsAdvanceds.FindAsync(id);
             if (bookingsAdvanced == null)
-            {
                 return NotFound();
-            }
 
-            // === ВОЗВРАТ СЕАНСА АБОНЕМЕНТА ===
             var bill = await _context.BillsAdvanceds
                 .FirstOrDefaultAsync(b => b.BookingUid == bookingsAdvanced.BookingUid);
 
@@ -946,11 +1009,8 @@ namespace WebAPI.Controllers
                 .ToListAsync();
 
             if (userBookings == null || !userBookings.Any())
-            {
                 return NotFound("Бронирования для этого пользователя не найдены.");
-            }
 
-            // === ВОЗВРАТ СЕАНСОВ АБОНЕМЕНТОВ ===
             var bills = await _context.BillsAdvanceds
                 .Where(b => userBookings.Any(booking => booking.BookingUid == b.BookingUid) &&
                             b.SubscriptionUsed == true &&
@@ -981,15 +1041,12 @@ namespace WebAPI.Controllers
         }
 
         // POST: api/BookingsAdvanced/admin/refresh-expired-statuses?staffUserUid={userUid}
-        // Массовое обновление статусов "in progress" -> "completed", если EndTime уже прошел
         [HttpPost("admin/refresh-expired-statuses")]
         public async Task<ActionResult<object>> RefreshExpiredStatusesForAdmin([FromQuery] Guid staffUserUid)
         {
             var isStaff = await _context.StaffAdvanceds.AnyAsync(s => s.UserUid == staffUserUid);
             if (!isStaff)
-            {
                 return Forbid();
-            }
 
             var updated = await RefreshBookingStatusesByEndTimeAsync();
             return Ok(new { updated });
