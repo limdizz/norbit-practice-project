@@ -1,5 +1,19 @@
+// ===== КОНСТАНТЫ ТАЙМЗОНЫ (МСК / UTC+3) =====
+const MOSCOW_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Возвращает текущую дату в московском времени в формате "YYYY-MM-DD",
+ * независимо от часового пояса браузера.
+ */
+function getTodayMoscowDateStr() {
+    const msk = new Date(Date.now() + MOSCOW_OFFSET_MS);
+    const y = msk.getUTCFullYear();
+    const m = String(msk.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(msk.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
 document.addEventListener('DOMContentLoaded', function () {
-    // Инициализация всех модулей
     initFilters();
     initSearch();
     loadInstrumentsFromApi();
@@ -9,7 +23,6 @@ document.addEventListener('DOMContentLoaded', function () {
     setupAddInstrumentButton();
 });
 
-// Глобальная переменная для хранения данных
 let instrumentsData = [];
 
 const categoryTranslations = {
@@ -56,10 +69,8 @@ async function loadInstrumentsFromApi() {
                         activeSub.discountPercentage ||
                         activeSub.Plan?.DiscountPercentage || 0;
                     localStorage.setItem('userDiscount', discount);
-                    console.log('Скидка загружена:', discount);
                 } else if (subResponse.status === 404) {
                     localStorage.setItem('userDiscount', '0');
-                    console.log('Активная подписка не найдена, скидка сброшена');
                 }
             } catch (e) {
                 console.warn("Не удалось получить скидку: ", e);
@@ -80,7 +91,6 @@ async function loadInstrumentsFromApi() {
                 item.handedness === "righty" ? "Правша" : "";
 
             let translatedCondition = "Хорошее";
-
             if (item.currentCondition === "excellent") translatedCondition = "Отличное состояние";
             if (item.currentCondition === "good") translatedCondition = "Хорошее состояние";
             if (item.currentCondition === "unsignificant defects") translatedCondition = "Незначительные дефекты";
@@ -109,10 +119,8 @@ async function loadInstrumentsFromApi() {
         const repairingFilter = document.getElementById('repairing-filter');
         const isStaff = localStorage.getItem('isStaff') === 'true';
 
-        if (isStaff) {
-            repairingFilter.style.display = 'block';
-        } else {
-            repairingFilter.style.display = 'none';
+        if (repairingFilter) {
+            repairingFilter.style.display = isStaff ? 'block' : 'none';
         }
 
     } catch (error) {
@@ -201,7 +209,7 @@ function checkHandednessVisibility() {
 
 function initFilters() {
     const categorySelect = document.getElementById('categories');
-    const conditionSelect = document.getElementById('condition')
+    const conditionSelect = document.getElementById('condition');
     const colorSelect = document.getElementById('colors');
 
     if (categorySelect) {
@@ -211,7 +219,7 @@ function initFilters() {
         });
     }
 
-    if (conditionSelect) conditionSelect.addEventListener('change', applyFilters)
+    if (conditionSelect) conditionSelect.addEventListener('change', applyFilters);
     if (colorSelect) colorSelect.addEventListener('change', applyFilters);
 
     document.querySelectorAll('input[name="current_status"]').forEach(checkbox => {
@@ -257,13 +265,6 @@ function initSearch() {
         this.style.backgroundColor = 'black';
         this.style.color = 'white';
         this.style.transition = '0.3s';
-    });
-
-    searchInput.addEventListener('keypress', function (e) {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            applyFilters();
-        }
     });
 }
 
@@ -315,11 +316,10 @@ function initDateFilter() {
 
     dateInput.addEventListener('change', async function () {
         if (this.value) {
-            const selectedDate = new Date(this.value);
-            const today = new Date();
-            today.setHours(0, 0, 0, 0);
+            // Сравниваем выбранную дату (YYYY-MM-DD) с текущей датой по МСК
+            const todayMoscowStr = getTodayMoscowDateStr();
 
-            if (selectedDate < today) {
+            if (this.value < todayMoscowStr) {
                 alert('Нельзя выбрать прошедшую дату');
                 this.value = '';
                 availabilityFilter.enabled = false;
@@ -328,7 +328,6 @@ function initDateFilter() {
                 return;
             }
 
-            // Показываем индикатор загрузки
             const productList = document.querySelector('.product-list');
             if (productList) {
                 productList.innerHTML = '<p style="text-align:center;">Проверка доступности...</p>';
@@ -361,18 +360,16 @@ function initDateFilter() {
 
 async function loadAvailableInstruments(date) {
     try {
+        // Сервер строит границы московских суток [date 00:00 МСК, date+1 00:00 МСК)
         const response = await fetch(`https://localhost:7123/api/BookingsAdvanced/available-ids?date=${date}&type=instrument`);
         if (!response.ok) throw new Error('Ошибка загрузки');
 
         const data = await response.json();
         availabilityFilter.availableIds = data.availableIds || [];
 
-        console.log(`Доступно инструментов на ${date}: ${availabilityFilter.availableIds.length}`);
-
         const clearButton = document.getElementById('clear-date-filter');
         if (clearButton) clearButton.style.display = 'inline-block';
 
-        // Применяем фильтры
         applyFilters();
 
     } catch (error) {
@@ -450,8 +447,7 @@ function applyFilters() {
             return false;
         }
 
-        // Добавьте эту проверку
-        if (availabilityFilter.enabled && availabilityFilter.availableIds.length > 0) {
+        if (availabilityFilter.enabled) {
             if (!availabilityFilter.availableIds.includes(instrument.id)) {
                 return false;
             }
@@ -468,7 +464,6 @@ function addAvailabilityFilterInfo() {
     const productList = document.querySelector('.product-list');
     if (!productList) return;
 
-    // Удаляем старое сообщение, если есть
     const oldInfo = document.querySelector('.availability-filter-info');
     if (oldInfo) oldInfo.remove();
 
@@ -476,7 +471,7 @@ function addAvailabilityFilterInfo() {
         const infoDiv = document.createElement('div');
         infoDiv.className = 'availability-filter-info';
         infoDiv.style.cssText = 'margin-bottom: 15px; padding: 10px; background: #fafafa; border-radius: 8px; text-align: center;';
-        infoDiv.innerHTML = `<strong>Фильтр по дате:</strong> показаны только инструменты, свободные на <strong>${formatDateForDisplay(availabilityFilter.date)}</strong>`;
+        infoDiv.innerHTML = `<strong>Фильтр по дате (МСК):</strong> показаны только инструменты, свободные на <strong>${formatDateForDisplay(availabilityFilter.date)}</strong>`;
         productList.parentNode.insertBefore(infoDiv, productList);
     }
 }
@@ -487,7 +482,6 @@ function formatDateForDisplay(dateStr) {
 }
 
 async function applySubscriptionDiscount(userId, currentTotal) {
-    // Защита: если userId undefined, попробуем вытащить альтернативные поля
     const userData = JSON.parse(localStorage.getItem('userData') || '{}');
     const actualUserId = userId || userData.userUid || userData.uid || userData.id;
 
@@ -498,12 +492,9 @@ async function applySubscriptionDiscount(userId, currentTotal) {
         if (!response.ok) return { total: currentTotal, discount: 0 };
 
         const activeSub = await response.json();
-        console.log('Активная подписка:', activeSub);
 
-        // Учитываем разные форматы ответа C# API
         let discountPercent = 0;
 
-        // Пытаемся найти процент скидки в разных полях
         if (activeSub.plan) {
             discountPercent = activeSub.plan.discountPercentage ||
                 activeSub.plan.DiscountPercentage || 0;
@@ -517,9 +508,6 @@ async function applySubscriptionDiscount(userId, currentTotal) {
                 activeSub.Plan.DiscountPercentage || 0;
         }
 
-        console.log('Процент скидки:', discountPercent);
-
-        // Сохраняем скидку в localStorage для использования на других страницах
         if (discountPercent > 0) {
             localStorage.setItem('userDiscount', discountPercent);
         }
@@ -596,17 +584,13 @@ function renderInstruments(instruments) {
 }
 
 function createInstrumentCard(instrument) {
-    const userData = JSON.parse(localStorage.getItem('userData') || '{}');
     const discountPercent = parseInt(localStorage.getItem('userDiscount') || '0');
-    console.log(`createInstrumentCard: instrument=${instrument.name}, userDiscount=${discountPercent}`);
 
-    // Базовый HTML для цены
     let priceHtml = `
     <div class="instrument-price" style="font-weight: bold; font-size: 1em;">
         ₽${instrument.price}
     </div>`;
 
-    // Если есть скидка, показываем две цены
     if (discountPercent > 0) {
         const discountedPrice = Math.round(instrument.price * (1 - discountPercent / 100));
         priceHtml = `

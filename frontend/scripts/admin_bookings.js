@@ -7,6 +7,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     // Студия работает по московскому времени (UTC+3, без перехода на летнее время с 2014).
     const MOSCOW_TZ = 'Europe/Moscow';
     const MOSCOW_OFFSET_MS = 3 * 60 * 60 * 1000;
+    const PAST_TIME_BUFFER_MS = 2 * 60 * 1000;
 
     // ===== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====
 
@@ -78,7 +79,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             const closeStr = String(Math.floor(closeMin / 60)).padStart(2, '0') + ':' + String(closeMin % 60).padStart(2, '0');
             return {
                 ok: false,
-                message: `Бронирование помещения возможно только в период работы студии: ${openStr} – ${closeStr} (${dayType} дни).`
+                message: `Бронирование помещения возможно только в период работы студии: ${openStr} – ${closeStr} (${dayType} дня).`
             };
         }
 
@@ -328,7 +329,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                 }
 
                 // Новое время не может быть в прошлом
-                if (startDate < new Date()) {
+                if (startDate.getTime() < Date.now() - PAST_TIME_BUFFER_MS) {
                     alert('Нельзя перенести бронирование в прошедшее время.');
                     return;
                 }

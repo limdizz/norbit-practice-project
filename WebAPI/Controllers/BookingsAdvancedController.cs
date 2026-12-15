@@ -35,22 +35,49 @@ namespace WebAPI.Controllers
         }
 
         // Строит UTC-границы московского интервала [date + startTime, date + endTime).
-        // date — московская дата (Unspecified), startTime/endTime — "HH:MM".
-        private static (DateTime startUtc, DateTime endUtc) GetMoscowIntervalUtc(
-            DateTime moscowDate, string startTime, string endTime)
+        // Возвращает false, если формат времени некорректен или startTime >= endTime.
+        private static bool TryGetMoscowIntervalUtc(
+            DateTime moscowDate,
+            string startTime,
+            string endTime,
+            out DateTime startUtc,
+            out DateTime endUtc,
+            out string errorMessage)
         {
-            var startSlot = TimeSpan.Parse(startTime);
-            var endSlot = TimeSpan.Parse(endTime);
+            startUtc = default;
+            endUtc = default;
+            errorMessage = string.Empty;
+
+            if (!TimeSpan.TryParse(startTime, out var startSlot) ||
+                !TimeSpan.TryParse(endTime, out var endSlot))
+            {
+                errorMessage = "Некорректный формат времени. Ожидается формат ЧЧ:ММ (например, 10:00).";
+                return false;
+            }
+
+            if (startSlot < TimeSpan.Zero || startSlot >= TimeSpan.FromDays(1) ||
+                endSlot <= TimeSpan.Zero || endSlot > TimeSpan.FromDays(1))
+            {
+                errorMessage = "Время должно находиться в пределах одних суток (00:00 – 24:00).";
+                return false;
+            }
+
+            if (startSlot >= endSlot)
+            {
+                errorMessage = "Время начала должно быть строго раньше времени окончания.";
+                return false;
+            }
 
             var localDate = DateTime.SpecifyKind(moscowDate.Date, DateTimeKind.Unspecified);
             var startLocal = localDate + startSlot;
             var endLocal = localDate + endSlot;
 
-            var startUtc = TimeZoneInfo.ConvertTimeToUtc(startLocal, StudioTimeZone);
-            var endUtc = TimeZoneInfo.ConvertTimeToUtc(endLocal, StudioTimeZone);
+            var convertedStart = TimeZoneInfo.ConvertTimeToUtc(startLocal, StudioTimeZone);
+            var convertedEnd = TimeZoneInfo.ConvertTimeToUtc(endLocal, StudioTimeZone);
 
-            return (DateTime.SpecifyKind(startUtc, DateTimeKind.Utc),
-                    DateTime.SpecifyKind(endUtc, DateTimeKind.Utc));
+            startUtc = DateTime.SpecifyKind(convertedStart, DateTimeKind.Utc);
+            endUtc = DateTime.SpecifyKind(convertedEnd, DateTimeKind.Utc);
+            return true;
         }
 
         // ===== ТАЙМЗОНА СТУДИИ (МОСКВА, UTC+3) =====
@@ -70,6 +97,8 @@ namespace WebAPI.Controllers
 
         // В БД время хранится в UTC, поэтому все сравнения "сейчас" — через UtcNow.
         private static DateTime StudioNowUtc() => DateTime.UtcNow;
+
+        private static readonly TimeSpan PastTimeGracePeriod = TimeSpan.FromMinutes(2);
 
         // Приводит любое входящее DateTime к UTC (Kind = Utc).
         private static DateTime NormalizeToUtc(DateTime value)
@@ -331,9 +360,17 @@ namespace WebAPI.Controllers
             [FromQuery] string startTime,
             [FromQuery] string endTime)
         {
+            if (string.IsNullOrWhiteSpace(startTime) || string.IsNullOrWhiteSpace(endTime))
+                return BadRequest("Необходимо указать startTime и endTime.");
+
             // date — московская дата, startTime/endTime — московское время.
-            // Строим UTC-границы запрошенного интервала.
-            var (requestedStartUtc, requestedEndUtc) = GetMoscowIntervalUtc(date, startTime, endTime);
+            // Строим UTC-границы запрошенного интервала с валидацией.
+            if (!TryGetMoscowIntervalUtc(
+                    date, startTime, endTime,
+                    out var requestedStartUtc, out var requestedEndUtc, out var errorMessage))
+            {
+                return BadRequest(errorMessage);
+            }
 
             var allRooms = await _context.Rooms
                 .Select(r => new { r.RoomId, r.Name, r.RoomTypeId })
@@ -620,7 +657,7 @@ namespace WebAPI.Controllers
             if (newStartUtc >= newEndUtc)
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
 
-            if (newStartUtc < StudioNowUtc())
+            if (newStartUtc < StudioNowUtc() - PastTimeGracePeriod)
                 return BadRequest("Нельзя перенести бронирование в прошедшее время.");
 
             // Валидация режима работы для помещений
@@ -723,6 +760,7 @@ namespace WebAPI.Controllers
             // Приводим входные данные к UTC
             var startUtc = NormalizeToUtc(request.StartTime);
             var endUtc = NormalizeToUtc(request.EndTime);
+            var nowUtc = StudioNowUtc();
 
             var booking = new BookingsAdvanced
             {
@@ -732,11 +770,14 @@ namespace WebAPI.Controllers
                 InstrumentId = request.InstrumentId,
                 StartTime = startUtc,
                 EndTime = endUtc,
-                CreationDate = StudioNowUtc()
+                CreationDate = nowUtc
             };
 
             if (booking.StartTime >= booking.EndTime)
                 return BadRequest("Время начала должно быть строго раньше времени окончания.");
+
+            if (booking.StartTime < nowUtc - PastTimeGracePeriod)
+                return BadRequest("Нельзя создать бронирование на прошедшее время.");
 
             // Валидация режима работы для помещений
             if (booking.RoomId.HasValue)
@@ -767,7 +808,7 @@ namespace WebAPI.Controllers
                 }
             }
 
-            booking.Status = booking.EndTime >= StudioNowUtc() ? "in progress" : "completed";
+            booking.Status = booking.EndTime >= nowUtc ? "in progress" : "completed";
 
             // Назначение сотрудника
             if (booking.StaffUid == null)
@@ -785,7 +826,7 @@ namespace WebAPI.Controllers
                 .FirstOrDefaultAsync(s => s.UserUid == request.UserUid &&
                                         s.IsActive == true &&
                                         s.SessionsRemaining > 0 &&
-                                        s.ValidUntil > StudioNowUtc());
+                                        s.ValidUntil > nowUtc);
 
             decimal discountFactor = 1.0m;
             Guid? usedSubscriptionUid = null;
@@ -809,7 +850,7 @@ namespace WebAPI.Controllers
                 UserUid = booking.UserUid,
                 TotalSum = 0,
                 PaymentStatus = "not paid",
-                CreationDate = StudioNowUtc(),
+                CreationDate = nowUtc,
                 SubscriptionUsed = subscription != null,
                 SubscriptionUid = usedSubscriptionUid
             };
@@ -849,7 +890,7 @@ namespace WebAPI.Controllers
                         NotificationType = "new_booking",
                         Title = "Бронирование подтверждено",
                         Message = $"Ваше бронирование {itemType} \"{itemName}\" на {startStr} – {endStr} успешно создано.",
-                        CreatedAt = StudioNowUtc(),
+                        CreatedAt = nowUtc,
                         IsRead = false
                     };
 

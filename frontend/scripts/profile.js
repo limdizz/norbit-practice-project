@@ -1,3 +1,41 @@
+// ===== КОНСТАНТЫ ТАЙМЗОНЫ (МСК / UTC+3) =====
+const MOSCOW_TZ = 'Europe/Moscow';
+const MOSCOW_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+function getMoscowParts(isoString) {
+    if (!isoString) return null;
+    const d = new Date(isoString);
+    if (Number.isNaN(d.getTime())) return null;
+    const msk = new Date(d.getTime() + MOSCOW_OFFSET_MS);
+    return {
+        year: msk.getUTCFullYear(),
+        month: msk.getUTCMonth() + 1,
+        day: msk.getUTCDate(),
+        hours: msk.getUTCHours(),
+        minutes: msk.getUTCMinutes(),
+        seconds: msk.getUTCSeconds()
+    };
+}
+
+function formatMoscowDate(isoString) {
+    const p = getMoscowParts(isoString);
+    if (!p) return '';
+    return `${String(p.day).padStart(2, '0')}.${String(p.month).padStart(2, '0')}.${p.year}`;
+}
+
+function formatMoscowTime(isoString) {
+    const p = getMoscowParts(isoString);
+    if (!p) return '';
+    return `${String(p.hours).padStart(2, '0')}:${String(p.minutes).padStart(2, '0')}`;
+}
+
+function formatMoscowDateTime(isoString) {
+    if (!isoString) return '';
+    const d = new Date(isoString);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString('ru-RU', { timeZone: MOSCOW_TZ });
+}
+
 document.addEventListener('DOMContentLoaded', async function () {
     const userInfoDiv = document.getElementById('user-info');
     const bookingContainerCurrent = document.getElementById('booking-content-current');
@@ -33,7 +71,6 @@ document.addEventListener('DOMContentLoaded', async function () {
     if (!isStaff && userId) {
         if (profileNotificationsSection) {
             profileNotificationsSection.style.display = 'block';
-            // Загружаем уведомления для отображения на странице профиля
             await loadUserNotifications(userId);
         }
     }
@@ -48,40 +85,34 @@ let currentBookings = [];
 // Ключ для хранения маппинга изображений в localStorage
 const ROOM_IMAGE_MAP_KEY = 'room_image_mapping';
 
-// Загружаем сохраненный маппинг изображений
 function loadRoomImageMapping() {
     const saved = localStorage.getItem(ROOM_IMAGE_MAP_KEY);
     return saved ? JSON.parse(saved) : {};
 }
 
-// Сохраняем маппинг изображений
 function saveRoomImageMapping(mapping) {
     localStorage.setItem(ROOM_IMAGE_MAP_KEY, JSON.stringify(mapping));
 }
 
-// Функция для получения изображения помещения с синхронизацией
 function getRoomImageWithSync(roomTypeId, roomId, roomName) {
-    // Загружаем существующий маппинг
     let mapping = loadRoomImageMapping();
 
-    // Если для этого помещения уже есть сохраненное изображение, возвращаем его
     if (mapping[roomId]) {
         return mapping[roomId];
     }
 
-    // Коллекции изображений для каждого типа помещения
     const roomImageCollections = {
-        1: [ // Лаунж-зона
+        1: [
             "img/rooms/lounge/lounge.jpeg",
             "img/rooms/lounge/lounge_2.jpeg",
             "img/rooms/lounge/lounge_3.jpeg"
         ],
-        2: [ // Студия звукозаписи
+        2: [
             "img/rooms/studios/studio.jpeg",
             "img/rooms/studios/studio_2.jpeg",
             "img/rooms/studios/studio_3.jpeg",
         ],
-        3: [ // Репетиционный зал
+        3: [
             "img/rooms/rehearsal_rooms/rehearsal_room.jpeg",
             "img/rooms/rehearsal_rooms/rehearsal_room_2.jpeg",
             "img/rooms/rehearsal_rooms/rehearsal_room_3.jpeg"
@@ -93,22 +124,16 @@ function getRoomImageWithSync(roomTypeId, roomId, roomName) {
         return 'img/rooms/default_room.jpg';
     }
 
-    // Определяем индекс для этого помещения на основе имени (для согласованности)
-    // Ищем номер в названии (например "Rehearsal Room 2" -> 2)
     let index = 0;
     const numberMatch = roomName.match(/\d+$/);
     if (numberMatch) {
         const num = parseInt(numberMatch[0], 10);
-        // Индекс = (номер - 1) % количество изображений
         index = (num - 1) % images.length;
     } else {
-        // Если нет номера, используем ID для определения индекса
         index = roomId % images.length;
     }
 
     const selectedImage = images[index];
-
-    // Сохраняем в маппинг
     mapping[roomId] = selectedImage;
     saveRoomImageMapping(mapping);
 
@@ -120,7 +145,6 @@ async function loadBookingsFromAPI(userData, currentContainer, archiveContainer,
     const userId = userData.userUid;
 
     if (!userId) {
-        // Если пользователь не идентифицирован — показываем пустые состояния
         renderBookings([], currentContainer, archiveContainer, clearBtn, userData);
         return;
     }
@@ -130,7 +154,6 @@ async function loadBookingsFromAPI(userData, currentContainer, archiveContainer,
         if (!response.ok) throw new Error('Ошибка загрузки бронирований');
         const userBookings = await response.json();
 
-        // Загружаем скидку пользователя
         let discountPercent = 0;
         try {
             const subResponse = await fetch(`https://localhost:7123/api/UserSubscriptionsAdvanced/active/${userId}`);
@@ -142,26 +165,19 @@ async function loadBookingsFromAPI(userData, currentContainer, archiveContainer,
                 }
             } else if (subResponse.status === 404) {
                 localStorage.setItem('userDiscount', '0');
-                console.log('Активная подписка не найдена, скидка сброшена');
             }
         } catch (e) {
             console.warn("Не удалось получить скидку: ", e);
         }
 
-        // Преобразуем в формат для отображения
         const formattedBookings = await enrichBookingsWithDetails(userBookings, userData);
-
         currentBookings = formattedBookings;
 
-        // Обновляем localStorage для обратной совместимости
         updateLocalStorage(userData, formattedBookings);
-
-        // Отрисовываем бронирования
         renderBookings(formattedBookings, currentContainer, archiveContainer, clearBtn, userData);
 
     } catch (error) {
         console.error('Ошибка загрузки бронирований из API:', error);
-        // Fallback на localStorage
         loadFromLocalStorage(userData, currentContainer, archiveContainer, clearBtn);
     }
 }
@@ -170,8 +186,6 @@ async function enrichBookingsWithDetails(bookings, userData) {
     let instruments = [];
     let rooms = [];
     let roomTypes = [];
-
-    // Загружаем дополнительное оборудование для бронирований
     let bookingEquipments = [];
 
     try {
@@ -190,7 +204,6 @@ async function enrichBookingsWithDetails(bookings, userData) {
         console.error('Ошибка загрузки справочников:', error);
     }
 
-    // Группируем оборудование по bookingUid
     const equipmentByBooking = {};
     bookingEquipments.forEach(eq => {
         if (!equipmentByBooking[eq.bookingUid]) {
@@ -198,7 +211,6 @@ async function enrichBookingsWithDetails(bookings, userData) {
         }
         const equipment = instruments.find(i => i.equipmentId === eq.equipmentId);
         if (equipment) {
-            // Проверяем, не добавлено ли уже это оборудование (защита от дублирования)
             const alreadyExists = equipmentByBooking[eq.bookingUid].some(e => e.id === equipment.equipmentId);
             if (!alreadyExists) {
                 equipmentByBooking[eq.bookingUid].push({
@@ -221,8 +233,8 @@ async function enrichBookingsWithDetails(bookings, userData) {
 
         let hours = 0;
         let days = 0;
-        if (startDate && endDate) {
-            const diffMs = endDate - startDate;
+        if (startDate && endDate && !Number.isNaN(startDate.getTime()) && !Number.isNaN(endDate.getTime())) {
+            const diffMs = endDate.getTime() - startDate.getTime();
             hours = Math.ceil(diffMs / (1000 * 60 * 60));
             days = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
         }
@@ -236,10 +248,8 @@ async function enrichBookingsWithDetails(bookings, userData) {
         let pricePerHour = 0;
         let dailyPrice = 0;
 
-        // Получаем дополнительное оборудование для этого бронирования ТОЛЬКО из одного источника
         const extraEquipment = equipmentByBooking[booking.bookingUid] || [];
 
-        // 1. Обработка помещения
         if (booking.roomId) {
             const room = rooms.find(r => r.roomId === booking.roomId);
             if (room) {
@@ -250,10 +260,7 @@ async function enrichBookingsWithDetails(bookings, userData) {
             }
         }
 
-        // 2. Обработка инструмента (если арендован ТОЛЬКО инструмент, НЕ как дополнительное оборудование)
-        // ВАЖНО: instrumentId не должен дублироваться с extraEquipment
         if (booking.instrumentId) {
-            // Проверяем, не является ли этот инструмент уже добавленным как дополнительное оборудование
             const isInstrumentInExtra = extraEquipment.some(eq => eq.id === booking.instrumentId);
             if (!isInstrumentInExtra) {
                 const instr = instruments.find(i => i.equipmentId === booking.instrumentId);
@@ -266,11 +273,9 @@ async function enrichBookingsWithDetails(bookings, userData) {
             }
         }
 
-        // 3. Добавляем стоимость дополнительного оборудования (только если оно не было учтено как instrumentId)
         let equipmentTotal = 0;
         const equipmentList = [];
         for (const eq of extraEquipment) {
-            // Проверяем, не является ли это оборудование основным инструментом бронирования
             if (booking.instrumentId !== eq.id) {
                 equipmentTotal += eq.price;
                 equipmentList.push({
@@ -281,7 +286,6 @@ async function enrichBookingsWithDetails(bookings, userData) {
         }
         originalTotal += equipmentTotal;
 
-        // Формируем название и итоговую цену
         let combinedName = '';
         if (roomName && instrName) {
             combinedName = `${roomName} + ${instrName}`;
@@ -293,7 +297,6 @@ async function enrichBookingsWithDetails(bookings, userData) {
             combinedName = "Услуга";
         }
 
-        // Добавляем информацию о дополнительном оборудовании в название (если есть)
         if (equipmentList.length > 0) {
             const eqNames = equipmentList.map(eq => eq.name).join(', ');
             combinedName += ` + оборудование (${eqNames})`;
@@ -305,18 +308,12 @@ async function enrichBookingsWithDetails(bookings, userData) {
             ? booking.totalSum
             : originalTotal;
 
-        // Рассчитываем скидку ТОЛЬКО если она была применена
         let appliedDiscountPercent = 0;
         if (booking.subscriptionUsed === true && originalTotal > finalPrice && originalTotal > 0) {
             const rawDiscount = (1 - (finalPrice / originalTotal)) * 100;
             appliedDiscountPercent = Math.round(rawDiscount);
 
-            // Дополнительная проверка: скидка не должна превышать 30% (если максимальная скидка в системе 15-20%)
-            // Это поможет отловить дублирование
             if (appliedDiscountPercent > 30) {
-                console.warn(`[WARNING] Подозрительно высокая скидка ${appliedDiscountPercent}% для ${combinedName}, original=${originalTotal}, final=${finalPrice}`);
-                // Если скидка подозрительно высокая, возможно, это из-за дублирования
-                // Пробуем пересчитать без оборудования
                 const recalculatedTotal = originalTotal - equipmentTotal;
                 if (recalculatedTotal > 0 && recalculatedTotal > finalPrice) {
                     const recalculatedDiscount = Math.round((1 - (finalPrice / recalculatedTotal)) * 100);
@@ -325,11 +322,6 @@ async function enrichBookingsWithDetails(bookings, userData) {
                     }
                 }
             }
-        }
-
-        // Логирование для отладки
-        if (equipmentList.length > 0) {
-            console.log(`[DEBUG] Бронирование ${combinedName}: original=${originalTotal}, final=${finalPrice}, discount=${appliedDiscountPercent}%, subscriptionUsed=${booking.subscriptionUsed}`);
         }
 
         return {
@@ -344,19 +336,23 @@ async function enrichBookingsWithDetails(bookings, userData) {
             subscriptionUsed: booking.subscriptionUsed || false,
             status: booking.status,
 
-            // Дополнительное оборудование
             extraEquipment: equipmentList,
             equipmentTotal: equipmentTotal,
 
             pricePerHour: pricePerHour,
             dailyPrice: dailyPrice,
 
-            date: startDate ? formatDate(startDate) : '',
-            time: startDate ? formatTime(startDate) : '',
-            startDate: startDate ? formatDate(startDate) : '',
-            endDate: endDate ? formatDate(endDate) : '',
-            startTime: startDate ? formatTime(startDate) : '',
-            endTime: endDate ? formatTime(endDate) : '',
+            // Сохраняем точные UTC-метки для корректного сравнения с Date.now()
+            startTimeIso: booking.startTime || null,
+            endTimeIso: booking.endTime || null,
+
+            // Форматируем строго по московскому времени (МСК), независимо от TZ браузера
+            date: booking.startTime ? formatMoscowDate(booking.startTime) : '',
+            time: booking.startTime ? formatMoscowTime(booking.startTime) : '',
+            startDate: booking.startTime ? formatMoscowDate(booking.startTime) : '',
+            endDate: booking.endTime ? formatMoscowDate(booking.endTime) : '',
+            startTime: booking.startTime ? formatMoscowTime(booking.startTime) : '',
+            endTime: booking.endTime ? formatMoscowTime(booking.endTime) : '',
             hours: hours,
             days: days,
             bookingDate: booking.creationDate || new Date().toISOString()
@@ -364,24 +360,6 @@ async function enrichBookingsWithDetails(bookings, userData) {
     });
 }
 
-// Форматирование даты
-function formatDate(date) {
-    if (!date) return '';
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const year = date.getFullYear();
-    return `${day}.${month}.${year}`;
-}
-
-// Форматирование времени
-function formatTime(date) {
-    if (!date) return '';
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
-    return `${hours}:${minutes}`;
-}
-
-// Обновление localStorage для обратной совместимости
 function updateLocalStorage(userData, bookings) {
     const userEmail = userData.email;
     const storageKey = userEmail ? `bookingHistory_${userEmail}` : 'bookingHistory_guest';
@@ -392,6 +370,8 @@ function updateLocalStorage(userData, bookings) {
         itemType: b.itemType,
         itemName: b.itemName,
         instrumentName: b.itemName,
+        startTimeIso: b.startTimeIso,
+        endTimeIso: b.endTimeIso,
         startDate: b.startDate,
         endDate: b.endDate,
         startTime: b.startTime,
@@ -415,7 +395,6 @@ function updateLocalStorage(userData, bookings) {
     localStorage.setItem(storageKey, JSON.stringify(localStorageBookings));
 }
 
-// Рендеринг бронирований
 function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, userData) {
     if (!currentContainer || !archiveContainer) return;
 
@@ -438,43 +417,38 @@ function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, 
 
     if (clearBtn) clearBtn.style.display = 'inline-block';
 
-    const nowMs = Date.now();
-
     function getBookingEndMs(b) {
+        // Приоритет — точная UTC-метка из API
+        if (b.endTimeIso) {
+            const endMs = new Date(b.endTimeIso).getTime();
+            if (!Number.isNaN(endMs)) return endMs;
+        }
+        // Fallback для старых записей из localStorage (считаем МСК, +03:00)
         if (b.itemType === 'Room') {
             if (!b.date || !b.time || !b.hours) return null;
             const [day, month, year] = b.date.split('.').map(Number);
             const [hour, minute] = b.time.split(':').map(Number);
-            const end = new Date(year, month - 1, day, hour, minute, 0);
-            end.setHours(end.getHours() + (b.hours || 1));
-            return end.getTime();
+            const startUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0) - MOSCOW_OFFSET_MS;
+            return startUtcMs + (b.hours || 1) * 3600000;
         } else {
             if (!b.endDate) return null;
             const [day, month, year] = b.endDate.split('.').map(Number);
-            const end = new Date(year, month - 1, day, 23, 59, 59);
-            return end.getTime();
+            return Date.UTC(year, month - 1, day, 23, 59, 59) - MOSCOW_OFFSET_MS;
         }
     }
 
     function isActiveBooking(b) {
         if (b.status === 'cancelled') return false;
         if (b.status === 'completed') return false;
-        if (b.status === 'in progress') {
-            const endMs = getBookingEndMs(b);
-            if (endMs === null) return true;
-            return endMs > Date.now();
-        }
         const endMs = getBookingEndMs(b);
         if (endMs === null) return true;
         return endMs > Date.now();
     }
 
-    // Разделяем на текущие и архивные
     const currentItems = [];
     const archiveItems = [];
 
     bookings.forEach(b => {
-        const endMs = getBookingEndMs(b);
         if (isActiveBooking(b)) {
             currentItems.push(b);
         } else {
@@ -482,7 +456,6 @@ function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, 
         }
     });
 
-    // Сортируем архив: от самого свежего к самому старому
     archiveItems.sort((a, b) => {
         const endA = getBookingEndMs(a) || 0;
         const endB = getBookingEndMs(b) || 0;
@@ -517,21 +490,20 @@ function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, 
             if (b.itemType === 'Room') {
                 detailsHTML = `
                     <p><strong>Номер заказа:</strong> ${b.orderId}</p>
-                    <p><strong>Дата:</strong> ${b.date || b.startDate}</p>
-                    <p><strong>Время начала:</strong> ${b.time || b.startTime || 'Не указано'}</p>
+                    <p><strong>Дата (МСК):</strong> ${b.date || b.startDate}</p>
+                    <p><strong>Время начала (МСК):</strong> ${b.time || b.startTime || 'Не указано'}</p>
                     <p><strong>Длительность:</strong> ${b.hours} ч.</p>
                     <p><strong>Цена за час:</strong> ₽${b.pricePerHour}</p>
                 `;
             } else {
                 detailsHTML = `
                     <p><strong>Номер заказа:</strong> ${b.orderId}</p>
-                    <p><strong>Период:</strong> ${b.startDate} – ${b.endDate}</p>
+                    <p><strong>Период (МСК):</strong> ${b.startDate} – ${b.endDate}</p>
                     <p><strong>Длительность:</strong> ${b.days} дн.</p>
                     <p><strong>Цена за день:</strong> ₽${b.dailyPrice}</p>
                 `;
             }
 
-            // Добавляем блок с дополнительным оборудованием
             let equipmentHTML = '';
             if (b.extraEquipment && b.extraEquipment.length > 0) {
                 equipmentHTML = `
@@ -556,7 +528,6 @@ function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, 
                 b.status === 'completed' ? 'status-completed' :
                     b.status === 'cancelled' ? 'status-cancelled' : '';
 
-            // Формируем отображение цены с учётом оборудования
             let priceHtml = '';
             if (b.discountPercent > 0) {
                 let totalWithEquipment = b.originalTotal;
@@ -577,7 +548,7 @@ function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, 
                     <h4>${escapeHtml(name)}</h4>
                     <p style="font-size: 0.85em; color: #777;">ID: ${b.bookingId.substring(0, 8)}...</p>
                     <p><strong>Статус:</strong> <span class="status-badge ${statusClass}">${statusText}</span></p>
-                    <p><strong>Оформлено:</strong> ${new Date(b.bookingDate).toLocaleString('ru-RU')}</p>
+                    <p><strong>Оформлено (МСК):</strong> ${formatMoscowDateTime(b.bookingDate)}</p>
                     ${detailsHTML}
                     ${equipmentHTML}
                     <p style="margin-top: 10px; font-size: 1.1em;">
@@ -587,7 +558,6 @@ function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, 
 
             container.appendChild(card);
 
-            // Обработчик отмены (только для активных бронирований)
             const deleteBtn = card.querySelector('.delete-booking');
             if (deleteBtn) {
                 deleteBtn.addEventListener('click', async (e) => {
@@ -620,7 +590,6 @@ function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, 
     renderCards(archiveItems, archiveContainer, true);
 }
 
-// Fallback на localStorage
 function loadFromLocalStorage(userData, currentContainer, archiveContainer, clearBtn) {
     const userEmail = userData.email;
     const storageKey = userEmail ? `bookingHistory_${userEmail}` : 'bookingHistory_guest';
@@ -630,7 +599,6 @@ function loadFromLocalStorage(userData, currentContainer, archiveContainer, clea
     renderBookings(localStorageBookings, currentContainer, archiveContainer, clearBtn, userData);
 }
 
-// Рендеринг профиля пользователя
 async function renderUserProfile(userData, isStaff) {
     const userInfoDiv = document.getElementById('user-info');
     const userId = userData.userUid || userData.uid;
@@ -673,7 +641,9 @@ async function renderUserProfile(userData, isStaff) {
         if (response.ok) {
             const sub = await response.json();
             const validDateRaw = sub.validUntil || sub.ValidUntil;
-            const validDate = new Date(validDateRaw).toLocaleDateString('ru-RU');
+            const validDate = validDateRaw
+                ? new Date(validDateRaw).toLocaleDateString('ru-RU', { timeZone: MOSCOW_TZ })
+                : '';
             const sessions = sub.sessionsRemaining !== undefined ? sub.sessionsRemaining : sub.SessionsRemaining;
             const planName = sub.planName || sub.PlanName || (sub.plan ? (sub.plan.planName || sub.plan.PlanName) : 'Тариф');
             const discountPercent = sub.discountPercentage || 0;
@@ -691,7 +661,7 @@ async function renderUserProfile(userData, isStaff) {
                     <h3 style="color: black; margin-top:0;">Ваш абонемент: ${planName}</h3>
                     <p><strong>Статус:</strong> <span style="color: black; font-weight: bold;">АКТИВЕН</span></p>
                     <p><strong>Осталось сеансов:</strong> ${sessions}</p>
-                    <p><strong>Действует до:</strong> ${validDate}</p>
+                    <p><strong>Действует до (МСК):</strong> ${validDate}</p>
                     ${discountInfo}
                     <button id="cancel-sub-btn" class="button logout">
                         Отменить подписку

@@ -1,3 +1,48 @@
+// ===== КОНСТАНТЫ ТАЙМЗОНЫ (МСК / UTC+3) =====
+const MOSCOW_TZ = 'Europe/Moscow';
+const MOSCOW_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Возвращает текущие компоненты московского времени, не зависящие от TZ браузера.
+ */
+function getNowMoscowParts() {
+    const msk = new Date(Date.now() + MOSCOW_OFFSET_MS);
+    return {
+        year: msk.getUTCFullYear(),
+        month: msk.getUTCMonth() + 1,
+        day: msk.getUTCDate(),
+        hours: msk.getUTCHours(),
+        minutes: msk.getUTCMinutes(),
+        dayOfWeek: msk.getUTCDay()
+    };
+}
+
+/**
+ * Возвращает режим работы студии для указанной московской даты (год, месяц 1-12, день).
+ */
+function getStudioWorkingHoursForMoscowDate(year, month, day) {
+    const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+    const isWeekend = dow === 0 || dow === 6;
+    return {
+        openHour: isWeekend ? 11 : 10,
+        closeHour: isWeekend ? 21 : 22
+    };
+}
+
+/**
+ * Московские компоненты → UTC-миллисекунды (epoch ms).
+ */
+function moscowPartsToUtcMs(year, month, day, hour = 0, minute = 0) {
+    return Date.UTC(year, month - 1, day, hour, minute, 0, 0) - MOSCOW_OFFSET_MS;
+}
+
+/**
+ * Московские компоненты → ISO-строка UTC с суффиксом "Z".
+ */
+function moscowPartsToUtcIso(year, month, day, hour = 0, minute = 0) {
+    return new Date(moscowPartsToUtcMs(year, month, day, hour, minute)).toISOString();
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     console.log('Страница помещения загружается...');
     initializePage();
@@ -56,17 +101,17 @@ function isRoomSelectionConflicting() {
     if (Number.isNaN(bookingHour) || Number.isNaN(bookingMinute)) return true;
     if (Number.isNaN(hours) || hours <= 0) return true;
 
-    const startCandidate = new Date(year, month - 1, day, bookingHour, bookingMinute, 0);
-    const endCandidate = new Date(startCandidate);
-    endCandidate.setHours(startCandidate.getHours() + hours);
+    // Считаем интервал кандидата строго в UTC от московского времени
+    const startCandidateMs = moscowPartsToUtcMs(year, month, day, bookingHour, bookingMinute);
+    const endCandidateMs = startCandidateMs + hours * 3600000;
 
-    if (startCandidate >= endCandidate) return true;
+    if (startCandidateMs >= endCandidateMs) return true;
 
     return roomBookings.some(b => {
-        const bStart = new Date(b.startTime ?? b.StartTime);
-        const bEnd = new Date(b.endTime ?? b.EndTime);
-        if (Number.isNaN(bStart.getTime()) || Number.isNaN(bEnd.getTime())) return false;
-        return startCandidate < bEnd && endCandidate > bStart;
+        const bStartMs = new Date(b.startTime ?? b.StartTime).getTime();
+        const bEndMs = new Date(b.endTime ?? b.EndTime).getTime();
+        if (Number.isNaN(bStartMs) || Number.isNaN(bEndMs)) return false;
+        return startCandidateMs < bEndMs && endCandidateMs > bStartMs;
     });
 }
 
@@ -136,7 +181,6 @@ async function loadRoomData() {
     }
 
     try {
-        // 1. Загружаем скидку ПЕРЕД рендером
         const userData = JSON.parse(localStorage.getItem('userData') || '{}');
         const userId = userData.userUid || userData.uid || userData.id;
         if (userId) {
@@ -146,10 +190,8 @@ async function loadRoomData() {
                     const activeSub = await subResp.json();
                     const discount = activeSub.plan?.discountPercentage || activeSub.discountPercentage || activeSub.Plan?.DiscountPercentage || 0;
                     localStorage.setItem('userDiscount', discount);
-                    console.log('Скидка загружена для комнаты:', discount);
                 } else if (subResp.status === 404) {
                     localStorage.setItem('userDiscount', '0');
-                    console.log('Активная подписка не найдена, скидка сброшена');
                 }
             } catch (e) { console.warn("Скидка не загружена", e); }
         }
@@ -175,7 +217,6 @@ async function loadRoomData() {
             console.warn('Не удалось загрузить бронирования для проверки слотов:', e);
         }
 
-        // Загружаем оборудование помещения и дополнительное оборудование
         await loadRoomEquipment(roomId);
         await loadAllEquipment();
 
@@ -226,25 +267,17 @@ function getRoomIdFromURL() {
     return id ? parseInt(id) : null;
 }
 
-// === НОВЫЕ ФУНКЦИИ ДЛЯ РАБОТЫ С ОБОРУДОВАНИЕМ ===
-
-/**
- * Загружает оборудование, которое входит в комплект помещения (из таблицы room_equipment)
- */
 async function loadRoomEquipment(roomId) {
     try {
-        // Используем новый эндпоинт с фильтрацией
         const response = await fetch(`https://localhost:7123/api/RoomEquipments/byRoom/${roomId}`);
 
         if (!response.ok) {
-            console.warn('Не удалось загрузить оборудование помещения, статус:', response.status);
             roomEquipment = [];
             renderRoomEquipmentList();
             return;
         }
 
         const roomEquipmentLinks = await response.json();
-        console.log('Загружены связи RoomEquipment для комнаты', roomId, ':', roomEquipmentLinks);
 
         if (!roomEquipmentLinks || roomEquipmentLinks.length === 0) {
             roomEquipment = [];
@@ -252,7 +285,6 @@ async function loadRoomEquipment(roomId) {
             return;
         }
 
-        // Получаем детали оборудования по ID
         const equipmentPromises = roomEquipmentLinks.map(async (link) => {
             try {
                 const eqResponse = await fetch(`https://localhost:7123/api/Equipments/${link.equipmentId}`);
@@ -269,8 +301,6 @@ async function loadRoomEquipment(roomId) {
 
         const equipmentDetails = await Promise.all(equipmentPromises);
         roomEquipment = equipmentDetails.filter(eq => eq !== null);
-
-        console.log('Загружено оборудование помещения:', roomEquipment);
         renderRoomEquipmentList();
 
     } catch (error) {
@@ -280,9 +310,6 @@ async function loadRoomEquipment(roomId) {
     }
 }
 
-/**
- * Отображает список оборудования, входящего в комплект
- */
 function renderRoomEquipmentList() {
     const equipmentList = document.getElementById('room-equipment');
     if (!equipmentList) return;
@@ -297,9 +324,6 @@ function renderRoomEquipmentList() {
         .join('');
 }
 
-/**
- * Загружает всё доступное оборудование для дополнительной аренды
- */
 async function loadAllEquipment() {
     try {
         const response = await fetch('https://localhost:7123/api/Equipments');
@@ -307,7 +331,6 @@ async function loadAllEquipment() {
 
         const allEq = await response.json();
 
-        // Исключаем оборудование, которое уже есть в комплекте
         const roomEquipmentIds = roomEquipment.map(eq => eq.equipmentId);
         allEquipment = allEq.filter(eq =>
             eq.isRentable && !roomEquipmentIds.includes(eq.equipmentId)
@@ -321,9 +344,6 @@ async function loadAllEquipment() {
     }
 }
 
-/**
- * Отображает список дополнительного оборудования с чекбоксами
- */
 function renderAdditionalEquipmentList() {
     const container = document.getElementById('additional-equipment-container');
     if (!container) return;
@@ -350,7 +370,6 @@ function renderAdditionalEquipmentList() {
         </div>
     `;
 
-    // Добавляем обработчики для чекбоксов
     container.querySelectorAll('input[type="checkbox"]').forEach(checkbox => {
         checkbox.addEventListener('change', () => {
             updateSelectedEquipment();
@@ -359,9 +378,6 @@ function renderAdditionalEquipmentList() {
     });
 }
 
-/**
- * Обновляет список выбранного дополнительного оборудования
- */
 function updateSelectedEquipment() {
     selectedAdditionalEquipment = [];
 
@@ -375,9 +391,6 @@ function updateSelectedEquipment() {
     });
 }
 
-/**
- * Возвращает общую стоимость дополнительного оборудования
- */
 function getAdditionalEquipmentTotal() {
     return selectedAdditionalEquipment.reduce((sum, eq) => sum + eq.price, 0);
 }
@@ -387,16 +400,16 @@ function initDateSelect() {
     if (!dateSelect) return;
 
     dateSelect.innerHTML = '';
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    // Формируем список из 30 календарных дней относительно текущей даты в МСК
+    const nowMsk = getNowMoscowParts();
+    const baseUtcMidnight = Date.UTC(nowMsk.year, nowMsk.month - 1, nowMsk.day);
 
     for (let i = 0; i < 30; i++) {
-        const date = new Date(today);
-        date.setDate(today.getDate() + i);
-
-        const day = String(date.getDate()).padStart(2, '0');
-        const month = String(date.getMonth() + 1).padStart(2, '0');
-        const dateString = `${day}.${month}.${date.getFullYear()}`;
+        const d = new Date(baseUtcMidnight + i * 86400000);
+        const day = String(d.getUTCDate()).padStart(2, '0');
+        const month = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const year = d.getUTCFullYear();
+        const dateString = `${day}.${month}.${year}`;
 
         const option = document.createElement('option');
         option.value = dateString;
@@ -438,13 +451,13 @@ function updateTimeSelect(selectedDate) {
     const timeSelect = document.getElementById('booking_time');
     if (!timeSelect) return;
 
-    const now = new Date();
+    const nowMsk = getNowMoscowParts();
     const [day, month, year] = selectedDate.split('.').map(Number);
-    const selectedDateObj = new Date(year, month - 1, day);
-    const isToday = isSameDate(selectedDateObj, now);
-    const startHour = 10;
-    const endHour = 20;
-    const closingHour = 21;
+    const isToday = (year === nowMsk.year && month === nowMsk.month && day === nowMsk.day);
+
+    // Режим работы студии в МСК: будни 10:00–22:00, выходные 11:00–21:00
+    const { openHour: startHour, closeHour: closingHour } = getStudioWorkingHoursForMoscowDate(year, month, day);
+    const endHour = closingHour - 1;
 
     const bookBtn = document.getElementById('book_button');
     const preserveValue = timeSelect.value;
@@ -456,7 +469,8 @@ function updateTimeSelect(selectedDate) {
         let selectedValue = null;
 
         for (let hour = startHour; hour <= endHour; hour++) {
-            if (isToday && hour <= now.getHours()) {
+            // Сравниваем с текущим часом по МСК
+            if (isToday && hour <= nowMsk.hours) {
                 continue;
             }
 
@@ -471,15 +485,14 @@ function updateTimeSelect(selectedDate) {
 
             let disabledByConflict = false;
             if (disableConflicts && roomBookingsLoaded && Array.isArray(roomBookings) && roomBookings.length > 0) {
-                const startCandidate = new Date(year, month - 1, day, hour, 0, 0, 0);
-                const endCandidate = new Date(startCandidate);
-                endCandidate.setHours(endCandidate.getHours() + durationForThisStart);
+                const startCandidateMs = moscowPartsToUtcMs(year, month, day, hour, 0);
+                const endCandidateMs = startCandidateMs + durationForThisStart * 3600000;
 
                 disabledByConflict = roomBookings.some(b => {
-                    const bStart = new Date(b.startTime ?? b.StartTime);
-                    const bEnd = new Date(b.endTime ?? b.EndTime);
-                    if (Number.isNaN(bStart.getTime()) || Number.isNaN(bEnd.getTime())) return false;
-                    return startCandidate < bEnd && endCandidate > bStart;
+                    const bStartMs = new Date(b.startTime ?? b.StartTime).getTime();
+                    const bEndMs = new Date(b.endTime ?? b.EndTime).getTime();
+                    if (Number.isNaN(bStartMs) || Number.isNaN(bEndMs)) return false;
+                    return startCandidateMs < bEndMs && endCandidateMs > bStartMs;
                 });
             }
 
@@ -543,12 +556,6 @@ function updateTimeSelect(selectedDate) {
     updateRoomBookButtonBySelection();
 }
 
-function isSameDate(date1, date2) {
-    return date1.getFullYear() === date2.getFullYear() &&
-        date1.getMonth() === date2.getMonth() &&
-        date1.getDate() === date2.getDate();
-}
-
 function initDurationSelect() {
     const hoursSelect = document.getElementById('booking_hours');
     if (hoursSelect) {
@@ -570,8 +577,8 @@ function initDurationSelect() {
 }
 
 function validateDuration() {
-    const dateStr = document.getElementById('booking_date').value;
-    const timeStr = document.getElementById('booking_time').value;
+    const dateStr = document.getElementById('booking_date')?.value;
+    const timeStr = document.getElementById('booking_time')?.value;
     const hoursSelect = document.getElementById('booking_hours');
 
     if (!dateStr || !timeStr || !hoursSelect) return;
@@ -579,7 +586,7 @@ function validateDuration() {
     const [day, month, year] = dateStr.split('.').map(Number);
     const [bookingHour, bookingMinute] = timeStr.split(':').map(Number);
 
-    const closingHour = 21;
+    const { closeHour: closingHour } = getStudioWorkingHoursForMoscowDate(year, month, day);
     let maxHours = closingHour - bookingHour;
 
     if (bookingMinute > 0) {
@@ -624,13 +631,11 @@ function calculatePrice() {
     if (!currentRoom) return;
 
     const discountPercent = parseInt(localStorage.getItem('userDiscount') || '0');
-    console.log(`calculatePrice: userDiscount=${discountPercent}`);
     const hoursSelect = document.getElementById('booking_hours');
     const hours = hoursSelect ? parseInt(hoursSelect.value) : 1;
 
     const hasDiscount = discountPercent > 0;
 
-    // Расчёт итоговых сумм (скидка применяется к общей сумме, не к единице цены)
     const roomTotal = hasDiscount
         ? Math.round(hours * currentRoom.price * (100 - discountPercent) / 100)
         : hours * currentRoom.price;
@@ -640,12 +645,10 @@ function calculatePrice() {
         : equipmentTotal;
     const total = roomTotal + discountedEquipmentTotal;
 
-    // Цена за час для отображения
     const discountedUnitPrice = hasDiscount
         ? Math.round(currentRoom.price * (100 - discountPercent) / 100)
         : currentRoom.price;
 
-    // Итоговая сумма внизу
     const totalEl = document.getElementById('total-price');
     if (totalEl) {
         if (hasDiscount) {
@@ -660,7 +663,6 @@ function calculatePrice() {
         }
     }
 
-    // Отображение цены за час в деталях помещения
     const priceDisplay = document.getElementById('room-price-display');
     if (priceDisplay) {
         if (hasDiscount) {
@@ -705,25 +707,27 @@ async function handleBooking() {
     const [day, month, year] = dateStr.split('.').map(Number);
     const [bookingHour, bookingMinute] = timeStr.split(':').map(Number);
 
-    const startTime = new Date(year, month - 1, day, bookingHour, bookingMinute, 0);
-    const endTime = new Date(startTime);
-    endTime.setHours(startTime.getHours() + hours);
+    // Выбранные дату и время (МСК) конвертируем строго в UTC-ISO
+    const startUtcMs = moscowPartsToUtcMs(year, month, day, bookingHour, bookingMinute);
+    const endUtcMs = startUtcMs + hours * 3600000;
 
-    if (startTime < new Date()) {
+    if (startUtcMs < Date.now()) {
         alert("Нельзя забронировать помещение на прошедшее время.");
         return;
     }
 
-    // Создаём уникальный массив ID оборудования
+    const startTimeIso = new Date(startUtcMs).toISOString();
+    const endTimeIso = new Date(endUtcMs).toISOString();
+
     const selectedEquipmentIds = [...new Set(selectedAdditionalEquipment.map(eq => eq.equipmentId))];
 
     const bookingRequest = {
         UserUid: userUid,
         RoomId: currentRoom.id,
         InstrumentId: null,
-        StartTime: startTime.toISOString(),
-        EndTime: endTime.toISOString(),
-        SelectedEquipment: selectedEquipmentIds // Добавляем уникальные ID выбранного оборудования
+        StartTime: startTimeIso,
+        EndTime: endTimeIso,
+        SelectedEquipment: selectedEquipmentIds
     };
 
     const discountPercent = parseInt(localStorage.getItem('userDiscount') || '0');

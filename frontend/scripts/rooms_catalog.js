@@ -1,3 +1,18 @@
+// ===== КОНСТАНТЫ ТАЙМЗОНЫ (МСК / UTC+3) =====
+const MOSCOW_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Возвращает текущую дату в московском времени в формате "YYYY-MM-DD",
+ * независимо от часового пояса браузера.
+ */
+function getTodayMoscowDateStr() {
+    const msk = new Date(Date.now() + MOSCOW_OFFSET_MS);
+    const y = msk.getUTCFullYear();
+    const m = String(msk.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(msk.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     initFilters();
     initSearch();
@@ -21,7 +36,6 @@ const roomTypesMap = {
 function naturalCompare(a, b) {
     const ax = [], bx = [];
 
-    // Разбиваем строки на числовые и текстовые части
     a.replace(/(\d+)|(\D+)/g, function (_, $1, $2) {
         ax.push([$1 || Infinity, $2 || ""]);
     });
@@ -53,21 +67,18 @@ async function loadRoomsFromApi() {
                 const subResponse = await fetch(`https://localhost:7123/api/UserSubscriptionsAdvanced/active/${userId}`);
                 if (subResponse.ok) {
                     const activeSub = await subResponse.json();
-                    // Учитываем разные форматы ответа C# API
                     const discount = activeSub.plan?.discountPercentage ||
                         activeSub.discountPercentage ||
                         activeSub.Plan?.DiscountPercentage || 0;
                     localStorage.setItem('userDiscount', discount);
-                    console.log('Скидка загружена:', discount);
                 } else if (subResponse.status === 404) {
                     localStorage.setItem('userDiscount', '0');
-                    console.log('Активная подписка не найдена, скидка сброшена');
                 }
             } catch (e) {
                 console.warn("Не удалось получить скидку: ", e);
             }
         }
-        // Обращаемся к вашему контроллеру RoomsController
+
         const response = await fetch('https://localhost:7123/api/Rooms');
 
         if (!response.ok) {
@@ -75,14 +86,12 @@ async function loadRoomsFromApi() {
         }
 
         const data = await response.json();
-        console.log('Получены данные:', data);
 
         if (!Array.isArray(data)) {
             throw new Error('API вернул не массив данных');
         }
 
         roomsData = data.map(item => {
-            // Получаем данные о типе по ID (1, 2 или 3)
             const typeInfo = roomTypesMap[item.roomTypeId] || { name: "Неизвестно", price: 0, desc: "" };
             const roomName = item.name || 'Без названия';
 
@@ -99,23 +108,14 @@ async function loadRoomsFromApi() {
         });
 
         roomsData.sort((a, b) => {
-            // Сначала по типу комнаты
             if (a.roomTypeId !== b.roomTypeId) {
                 return a.roomTypeId - b.roomTypeId;
             }
-            // Затем по имени с натуральной сортировкой
             return naturalCompare(a.name, b.name);
         });
 
-        console.log('Обработанные данные:', roomsData);
-
-        // Обработка URL параметров (если перешли из футера)
         handleUrlParams();
-
-        // Применяем фильтры
         applyFilters();
-
-        // Обновляем ползунок цен
         updatePriceRange();
 
     } catch (error) {
@@ -125,28 +125,27 @@ async function loadRoomsFromApi() {
 }
 
 const roomImageCollections = {
-    1: [ // Лаунж-зона
+    1: [
         "img/rooms/lounge/lounge.jpeg",
         "img/rooms/lounge/lounge_2.jpeg",
         "img/rooms/lounge/lounge_3.jpeg"
     ],
-    2: [ // Студия звукозаписи
+    2: [
         "img/rooms/studios/studio.jpeg",
         "img/rooms/studios/studio_2.jpeg",
         "img/rooms/studios/studio_3.jpeg",
     ],
-    3: [ // Репетиционный зал
+    3: [
         "img/rooms/rehearsal_rooms/rehearsal_room.jpeg",
         "img/rooms/rehearsal_rooms/rehearsal_room_2.jpeg",
         "img/rooms/rehearsal_rooms/rehearsal_room_3.jpeg"
     ]
 };
 
-// Счетчики для каждого типа комнат
 let roomCounters = {
-    1: 0, // Лаунж-зона
-    2: 0, // Студия
-    3: 0  // Репетиционный зал
+    1: 0,
+    2: 0,
+    3: 0
 };
 
 function getRoomImageByTypeAndName(typeId, roomName) {
@@ -156,15 +155,12 @@ function getRoomImageByTypeAndName(typeId, roomName) {
         return 'img/rooms/default_room.jpg';
     }
 
-    // Ищем номер в названии (например "Lounge 1", "Studio 2", "Rehearsal Room 3")
     let index = 0;
     const numberMatch = roomName.match(/\d+$/);
     if (numberMatch) {
         const num = parseInt(numberMatch[0], 10);
-        // Индекс = (номер - 1) % количество изображений
         index = (num - 1) % images.length;
     } else {
-        // Если нет номера, используем первый индекс
         index = 0;
     }
 
@@ -174,7 +170,6 @@ function getRoomImageByTypeAndName(typeId, roomName) {
 function getRoomImage(roomTypeId, roomName) {
     return getRoomImageByTypeAndName(roomTypeId, roomName);
 }
-
 
 function initFilters() {
     const categorySelect = document.getElementById('categories');
@@ -254,9 +249,8 @@ function updatePriceRange() {
 }
 
 function initSorting() {
-    const sortContainer = document.getElementById('sort-container');
+    let sortContainer = document.getElementById('sort-container');
     if (!sortContainer) {
-        // Создаем контейнер, если его нет
         const filterSection = document.querySelector('.filters-section');
         if (filterSection) {
             sortContainer = document.createElement('div');
@@ -281,9 +275,7 @@ function initSorting() {
     document.getElementById('sort-select').addEventListener('change', applyFilters);
 }
 
-
-
-let availabilityFilter = { enabled: false, date: null, availableIds: [] };
+let availabilityFilter = { enabled: false, date: null, startTime: null, endTime: null, availableIds: [] };
 
 function initDateFilter() {
     const dateInput = document.getElementById('availability-date');
@@ -293,20 +285,17 @@ function initDateFilter() {
 
     if (!dateInput) return;
 
-    // Функция проверки валидности времени
     function validateTime(startTime, endTime) {
         if (!startTime || !endTime) return true;
         return startTime < endTime;
     }
 
-    // Функция обновления доступных опций времени
     function updateTimeOptions() {
         if (!startTimeSelect || !endTimeSelect) return;
 
         const startHour = parseInt(startTimeSelect.value.split(':')[0]);
         const endHour = parseInt(endTimeSelect.value.split(':')[0]);
 
-        // Обновляем опции для end-time (минимальное значение = start-time + 1 час)
         Array.from(endTimeSelect.options).forEach(option => {
             const optionHour = parseInt(option.value.split(':')[0]);
             if (optionHour <= startHour) {
@@ -318,7 +307,6 @@ function initDateFilter() {
             }
         });
 
-        // Если текущий end-time меньше start-time, устанавливаем корректное значение
         if (endHour <= startHour) {
             const nextHour = startHour + 1;
             const nextHourStr = `${nextHour.toString().padStart(2, '0')}:00`;
@@ -340,11 +328,9 @@ function initDateFilter() {
             return;
         }
 
-        const selectedDate = new Date(dateInput.value);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
-        if (selectedDate < today) {
+        // Проверяем дату строго по московскому календарю (YYYY-MM-DD), без зависимости от TZ браузера
+        const todayMoscowStr = getTodayMoscowDateStr();
+        if (dateInput.value < todayMoscowStr) {
             alert('Нельзя выбрать прошедшую дату');
             dateInput.value = '';
             availabilityFilter.enabled = false;
@@ -374,7 +360,6 @@ function initDateFilter() {
         await loadAvailableRoomSlots(dateInput.value, startTime, endTime);
     }
 
-    // Слушаем изменения
     dateInput.addEventListener('change', applyAvailabilityFilter);
     if (startTimeSelect) {
         startTimeSelect.addEventListener('change', () => {
@@ -402,12 +387,12 @@ function initDateFilter() {
         });
     }
 
-    // Инициализация
     updateTimeOptions();
 }
 
 async function loadAvailableRoomSlots(date, startTime, endTime) {
     try {
+        // Сервер интерпретирует date, startTime и endTime как московские (GetMoscowIntervalUtc)
         const response = await fetch(
             `https://localhost:7123/api/BookingsAdvanced/available-room-slots?date=${date}&startTime=${startTime}&endTime=${endTime}`
         );
@@ -415,8 +400,6 @@ async function loadAvailableRoomSlots(date, startTime, endTime) {
 
         const data = await response.json();
         availabilityFilter.availableIds = data.availableRoomIds || [];
-
-        console.log(`Доступно помещений на ${date} с ${startTime} до ${endTime}: ${availabilityFilter.availableIds.length}`);
 
         const clearButton = document.getElementById('clear-date-filter');
         if (clearButton && availabilityFilter.enabled) {
@@ -446,27 +429,23 @@ function applyFilters() {
     const onlyFree = availabilityEl ? availabilityEl.checked : false;
 
     const filteredRooms = roomsData.filter(room => {
-        // Категория
         if (selectedCategory !== "Все" && room.category !== selectedCategory) {
             return false;
         }
 
-        // Поиск по имени
         if (searchTerm && !room.name.toLowerCase().includes(searchTerm)) {
             return false;
         }
 
-        // Цена
         if (room.price > maxPrice) {
             return false;
         }
 
-        // Доступность (isFree)
         if (onlyFree && !room.isFree) {
             return false;
         }
 
-        if (availabilityFilter.enabled && availabilityFilter.availableIds.length > 0) {
+        if (availabilityFilter.enabled) {
             if (!availabilityFilter.availableIds.includes(room.id)) {
                 return false;
             }
@@ -475,13 +454,9 @@ function applyFilters() {
         return true;
     });
 
-    renderRooms(filteredRooms);
-    addAvailabilityFilterInfo();
-
     const sortSelect = document.getElementById('sort-select');
     const sortValue = sortSelect ? sortSelect.value : 'name-asc';
 
-    // СОРТИРОВКА
     let sortedRooms = [...filteredRooms];
 
     switch (sortValue) {
@@ -508,6 +483,7 @@ function applyFilters() {
     }
 
     renderRooms(sortedRooms);
+    addAvailabilityFilterInfo();
 }
 
 function addAvailabilityFilterInfo() {
@@ -521,7 +497,7 @@ function addAvailabilityFilterInfo() {
         const infoDiv = document.createElement('div');
         infoDiv.className = 'availability-filter-info';
         infoDiv.style.cssText = 'margin-bottom: 15px; padding: 10px; background: #fafafa; border-radius: 8px; text-align: center;';
-        infoDiv.innerHTML = ` <strong>Фильтр по дате и времени:</strong> показаны только помещения, свободные <strong>${formatDateForDisplay(availabilityFilter.date)} с ${availabilityFilter.startTime} до ${availabilityFilter.endTime}</strong>`;
+        infoDiv.innerHTML = ` <strong>Фильтр по дате и времени (МСК):</strong> показаны только помещения, свободные <strong>${formatDateForDisplay(availabilityFilter.date)} с ${availabilityFilter.startTime} до ${availabilityFilter.endTime}</strong>`;
         productList.parentNode.insertBefore(infoDiv, productList);
     }
 }
@@ -547,7 +523,6 @@ function renderRooms(rooms) {
         productList.appendChild(card);
     });
 
-    // Добавляем карточку для добавления нового помещения
     const addCard = document.createElement('div');
     addCard.className = 'room-card';
 
@@ -569,12 +544,10 @@ function renderRooms(rooms) {
         </div>
     `;
 
-    // Показываем карточку только для сотрудников (staff)
     const isStaff = localStorage.getItem('isStaff') === 'true';
     const isLoggedIn = localStorage.getItem('isLoggedIn') === 'true';
     addCard.style.display = (isLoggedIn && isStaff) ? 'block' : 'none';
 
-    // Добавляем обработчик клика
     addCard.addEventListener('click', function (e) {
         e.preventDefault();
         showAddRoomForm();
@@ -595,7 +568,6 @@ function renderRooms(rooms) {
 
 function createRoomCard(room) {
     const discountPercent = parseInt(localStorage.getItem('userDiscount') || '0');
-    console.log(`createRoomCard: room=${room.name}, userDiscount=${discountPercent}`);
     let priceDisplayHtml = `${room.price} ₽/час`;
 
     if (discountPercent > 0) {
@@ -613,11 +585,9 @@ function createRoomCard(room) {
     const statusColor = room.isFree ? '#000' : '#F44336';
     const statusText = room.isFree ? 'Свободно' : 'Занято';
 
-    // Получаем статус staff
     const isStaff = localStorage.getItem('isStaff') === 'true';
     const isLoggedIn = localStorage.getItem('isLoggedIn') === 'true';
 
-    // Крестик (виден только staff)
     const deleteButtonHtml = (isLoggedIn && isStaff) ? `
         <button class="delete-room" data-id="${room.id}"
                 style="position: absolute; top: 8px; right: 8px; width: 22px; height: 22px;
@@ -658,7 +628,6 @@ function createRoomCard(room) {
         </div>
     `;
 
-    // Обработчик клика по карточке
     cardContainer.addEventListener('click', function (e) {
         if (e.target.tagName !== 'A' && !e.target.classList.contains('delete-room')) {
             sessionStorage.setItem('selectedRoomImage', room.image);
@@ -676,11 +645,10 @@ function createRoomCard(room) {
         this.style.boxShadow = '0 2px 4px rgba(0,0,0,0.1)';
     });
 
-    // Обработчик удаления
     const deleteBtn = cardContainer.querySelector('.delete-room');
     if (deleteBtn) {
         deleteBtn.addEventListener('click', async function (e) {
-            e.stopPropagation(); // Не срабатывает переход по карточке
+            e.stopPropagation();
 
             if (!confirm(`Вы действительно хотите удалить помещение "${room.name}"?`)) return;
 
@@ -696,10 +664,7 @@ function createRoomCard(room) {
                     throw new Error(`Ошибка при удалении: ${response.status}`);
                 }
 
-                // Удаляем карточку из DOM
                 cardContainer.remove();
-
-                // Обновим глобальные данные
                 roomsData = roomsData.filter(r => r.id !== room.id);
 
                 alert('Помещение успешно удалено.');
@@ -733,16 +698,12 @@ function handleUrlParams() {
 }
 
 function initNavigation() {
-    // Стандартная навигация, аналогично instruments.js
     const menuItems = document.querySelectorAll('.menu__item, .footer_menu__item');
     menuItems.forEach(item => {
-        // Если у ссылки есть href, браузер сам перейдет, 
-        // JS нужен только если мы хотим SPA поведение или кастомные действия
     });
 }
 
 function showAddRoomForm() {
-    // Создаем модальное окно добавления
     const modalHtml = `
     <div id="add-room-modal" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 1000; font-family: Inter;">
         <div style="background: white; padding: 20px; border-radius: 8px; width: 400px; max-width: 90vw;">
@@ -772,10 +733,8 @@ function showAddRoomForm() {
         </div>
     </div>`;
 
-    // Вставляем модальное окно в body
     document.body.insertAdjacentHTML('beforeend', modalHtml);
 
-    // Настраиваем кнопки
     const modal = document.getElementById('add-room-modal');
     const form = document.getElementById('add-room-form');
     const cancelButton = document.getElementById('cancel-add');
@@ -813,10 +772,7 @@ function showAddRoomForm() {
                 }
             }
 
-            // Удаляем модальное окно
             document.body.removeChild(modal);
-
-            // Обновление списка
             loadRoomsFromApi();
 
             alert('Помещение успешно добавлено!');
