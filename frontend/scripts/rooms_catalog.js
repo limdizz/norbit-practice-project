@@ -13,6 +13,25 @@ function getTodayMoscowDateStr() {
     return `${y}-${m}-${d}`;
 }
 
+function getNowMoscowHour() {
+    const msk = new Date(Date.now() + MOSCOW_OFFSET_MS);
+    return msk.getUTCHours();
+}
+
+function getStudioWorkingHoursForDateStr(dateStr) {
+    if (!dateStr) {
+        return { openHour: 10, closeHour: 22, isWeekend: false };
+    }
+    const [year, month, day] = dateStr.split('-').map(Number);
+    const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+    const isWeekend = dow === 0 || dow === 6;
+    return {
+        openHour: isWeekend ? 11 : 10,
+        closeHour: isWeekend ? 21 : 22,
+        isWeekend
+    };
+}
+
 document.addEventListener('DOMContentLoaded', function () {
     initFilters();
     initSearch();
@@ -290,33 +309,89 @@ function initDateFilter() {
         return startTime < endTime;
     }
 
+    function setOptionDisabledStyle(option, isDisabled) {
+        option.disabled = isDisabled;
+        if (isDisabled) {
+            option.style.color = '#b0b0b0';
+            option.style.backgroundColor = '#f3f4f6';
+        } else {
+            option.style.color = '';
+            option.style.backgroundColor = '';
+        }
+    }
+
+    function ensureHourOptions(selectEl, minHour, maxHour) {
+        if (!selectEl) return;
+        const existingMap = new Map(
+            Array.from(selectEl.options).map(opt => [parseInt(opt.value.split(':')[0], 10), opt])
+        );
+        const currentVal = selectEl.value;
+        selectEl.innerHTML = '';
+
+        for (let h = minHour; h <= maxHour; h++) {
+            const label = `${String(h).padStart(2, '0')}:00`;
+            const prevOpt = existingMap.get(h);
+            const option = document.createElement('option');
+            option.value = label;
+            option.textContent = prevOpt ? prevOpt.textContent : label;
+            selectEl.appendChild(option);
+        }
+
+        if (currentVal && Array.from(selectEl.options).some(o => o.value === currentVal)) {
+            selectEl.value = currentVal;
+        }
+    }
+
     function updateTimeOptions() {
         if (!startTimeSelect || !endTimeSelect) return;
 
-        const startHour = parseInt(startTimeSelect.value.split(':')[0]);
-        const endHour = parseInt(endTimeSelect.value.split(':')[0]);
+        const { openHour, closeHour } = getStudioWorkingHoursForDateStr(dateInput.value);
+        const isToday = Boolean(dateInput.value) && dateInput.value === getTodayMoscowDateStr();
+        const currentMskHour = getNowMoscowHour();
 
-        Array.from(endTimeSelect.options).forEach(option => {
-            const optionHour = parseInt(option.value.split(':')[0]);
-            if (optionHour <= startHour) {
-                option.disabled = true;
-                option.style.color = '#ccc';
-            } else {
-                option.disabled = false;
-                option.style.color = '';
-            }
+        // Формируем полный список часов для левой и правой границ с учётом режима работы студии
+        ensureHourOptions(startTimeSelect, openHour, closeHour - 1);
+        ensureHourOptions(endTimeSelect, openHour + 1, closeHour);
+
+        // 1. Левая граница: [openHour, closeHour - 1], прошедшие часы сегодня блокируем и подсвечиваем
+        Array.from(startTimeSelect.options).forEach(option => {
+            const optionHour = parseInt(option.value.split(':')[0], 10);
+            const isPastToday = isToday && optionHour <= currentMskHour;
+            const isOutOfHours = optionHour < openHour || optionHour >= closeHour;
+            setOptionDisabledStyle(option, isPastToday || isOutOfHours);
         });
 
-        if (endHour <= startHour) {
-            const nextHour = startHour + 1;
-            const nextHourStr = `${nextHour.toString().padStart(2, '0')}:00`;
-            if (Array.from(endTimeSelect.options).some(opt => opt.value === nextHourStr)) {
-                endTimeSelect.value = nextHourStr;
+        let startHour = parseInt(startTimeSelect.value.split(':')[0], 10);
+        const currentStartOpt = Array.from(startTimeSelect.options).find(o => parseInt(o.value.split(':')[0], 10) === startHour);
+        if (!currentStartOpt || currentStartOpt.disabled) {
+            const firstEnabledStart = Array.from(startTimeSelect.options).find(o => !o.disabled);
+            if (firstEnabledStart) {
+                startTimeSelect.value = firstEnabledStart.value;
+                startHour = parseInt(firstEnabledStart.value.split(':')[0], 10);
+            }
+        }
+
+        // 2. Правая граница: строго больше startHour и не позже closeHour; прошедшие часы сегодня тоже блокируем
+        Array.from(endTimeSelect.options).forEach(option => {
+            const optionHour = parseInt(option.value.split(':')[0], 10);
+            const isPastToday = isToday && optionHour <= currentMskHour;
+            const isInvalid = optionHour <= startHour || optionHour > closeHour;
+            setOptionDisabledStyle(option, isPastToday || isInvalid);
+        });
+
+        const endHour = parseInt(endTimeSelect.value.split(':')[0], 10);
+        const currentEndOpt = Array.from(endTimeSelect.options).find(o => parseInt(o.value.split(':')[0], 10) === endHour);
+        if (!currentEndOpt || currentEndOpt.disabled) {
+            const firstEnabledEnd = Array.from(endTimeSelect.options).find(o => !o.disabled);
+            if (firstEnabledEnd) {
+                endTimeSelect.value = firstEnabledEnd.value;
             }
         }
     }
 
     async function applyAvailabilityFilter() {
+        updateTimeOptions();
+
         if (!dateInput.value || !startTimeSelect?.value || !endTimeSelect?.value) {
             availabilityFilter.enabled = false;
             availabilityFilter.date = null;
@@ -328,13 +403,13 @@ function initDateFilter() {
             return;
         }
 
-        // Проверяем дату строго по московскому календарю (YYYY-MM-DD), без зависимости от TZ браузера
         const todayMoscowStr = getTodayMoscowDateStr();
         if (dateInput.value < todayMoscowStr) {
             alert('Нельзя выбрать прошедшую дату');
             dateInput.value = '';
             availabilityFilter.enabled = false;
             if (clearButton) clearButton.style.display = 'none';
+            updateTimeOptions();
             applyFilters();
             return;
         }
@@ -362,10 +437,7 @@ function initDateFilter() {
 
     dateInput.addEventListener('change', applyAvailabilityFilter);
     if (startTimeSelect) {
-        startTimeSelect.addEventListener('change', () => {
-            updateTimeOptions();
-            applyAvailabilityFilter();
-        });
+        startTimeSelect.addEventListener('change', applyAvailabilityFilter);
     }
     if (endTimeSelect) {
         endTimeSelect.addEventListener('change', applyAvailabilityFilter);
@@ -375,7 +447,7 @@ function initDateFilter() {
         clearButton.addEventListener('click', function () {
             dateInput.value = '';
             if (startTimeSelect) startTimeSelect.value = '10:00';
-            if (endTimeSelect) endTimeSelect.value = '20:00';
+            if (endTimeSelect) endTimeSelect.value = '22:00';
             availabilityFilter.enabled = false;
             availabilityFilter.date = null;
             availabilityFilter.startTime = null;
@@ -392,11 +464,13 @@ function initDateFilter() {
 
 async function loadAvailableRoomSlots(date, startTime, endTime) {
     try {
-        // Сервер интерпретирует date, startTime и endTime как московские (GetMoscowIntervalUtc)
         const response = await fetch(
             `https://localhost:7123/api/BookingsAdvanced/available-room-slots?date=${date}&startTime=${startTime}&endTime=${endTime}`
         );
-        if (!response.ok) throw new Error('Ошибка загрузки');
+        if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(errorText || 'Ошибка загрузки');
+        }
 
         const data = await response.json();
         availabilityFilter.availableIds = data.availableRoomIds || [];
@@ -410,10 +484,11 @@ async function loadAvailableRoomSlots(date, startTime, endTime) {
 
     } catch (error) {
         console.error('Ошибка при загрузке доступных помещений:', error);
-        alert('Не удалось загрузить информацию о доступности');
+        alert(error.message || 'Не удалось загрузить информацию о доступности');
         availabilityFilter.enabled = false;
         const clearButton = document.getElementById('clear-date-filter');
         if (clearButton) clearButton.style.display = 'none';
+        applyFilters();
     }
 }
 

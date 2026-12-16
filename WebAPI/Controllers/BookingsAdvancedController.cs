@@ -363,8 +363,6 @@ namespace WebAPI.Controllers
             if (string.IsNullOrWhiteSpace(startTime) || string.IsNullOrWhiteSpace(endTime))
                 return BadRequest("Необходимо указать startTime и endTime.");
 
-            // date — московская дата, startTime/endTime — московское время.
-            // Строим UTC-границы запрошенного интервала с валидацией.
             if (!TryGetMoscowIntervalUtc(
                     date, startTime, endTime,
                     out var requestedStartUtc, out var requestedEndUtc, out var errorMessage))
@@ -372,9 +370,19 @@ namespace WebAPI.Controllers
                 return BadRequest(errorMessage);
             }
 
+            // Проверка рабочих часов студии (будни 10:00–22:00, выходные 11:00–21:00 МСК)
+            var studioStart = UtcToStudio(requestedStartUtc);
+            var studioEnd = UtcToStudio(requestedEndUtc);
+            if (!IsWithinStudioWorkingHours(studioStart, studioEnd))
+            {
+                return BadRequest(FormatWorkingHoursError(studioStart));
+            }
+
             var allRooms = await _context.Rooms
                 .Select(r => new { r.RoomId, r.Name, r.RoomTypeId })
                 .ToListAsync();
+                if (string.IsNullOrWhiteSpace(startTime) || string.IsNullOrWhiteSpace(endTime))
+                    return BadRequest("Необходимо указать startTime и endTime.");
 
             var busyRoomIds = await _context.BookingsAdvanceds
                 .Where(b => b.RoomId.HasValue &&
