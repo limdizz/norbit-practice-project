@@ -611,6 +611,99 @@ namespace WebAPI.Controllers
             return NoContent();
         }
 
+        public class UserBookingCancelRequest
+        {
+            public Guid UserUid { get; set; }
+        }
+
+        // PUT: api/BookingsAdvanced/{id}/user-cancel
+        [HttpPut("{id}/user-cancel")]
+        public async Task<IActionResult> CancelBookingByUser(Guid id, [FromBody] UserBookingCancelRequest request)
+        {
+            if (request == null || request.UserUid == Guid.Empty)
+                return BadRequest("Не указан идентификатор пользователя.");
+
+            var booking = await _context.BookingsAdvanceds.FindAsync(id);
+            if (booking == null)
+                return NotFound("Бронирование не найдено.");
+
+            if (!booking.UserUid.HasValue || booking.UserUid.Value != request.UserUid)
+                return Forbid();
+
+            if (string.Equals(booking.Status, "cancelled", StringComparison.OrdinalIgnoreCase))
+                return BadRequest("Бронирование уже отменено.");
+
+            if (string.Equals(booking.Status, "completed", StringComparison.OrdinalIgnoreCase))
+                return BadRequest("Нельзя отменить завершённое бронирование.");
+
+            var roomName = "";
+            var instrumentName = "";
+            if (booking.RoomId.HasValue)
+            {
+                var room = await _context.Rooms.FindAsync(booking.RoomId);
+                roomName = room?.Name ?? "Помещение";
+            }
+            else if (booking.InstrumentId.HasValue)
+            {
+                var instrument = await _context.Equipment.FindAsync(booking.InstrumentId);
+                instrumentName = instrument?.Name ?? "Инструмент";
+            }
+
+            var itemType = booking.RoomId.HasValue ? "помещения" : "инструмента";
+            var itemName = string.IsNullOrWhiteSpace(roomName) ? instrumentName : roomName;
+
+            var startTimeStr = booking.StartTime.HasValue
+                ? UtcToStudio(booking.StartTime.Value).ToString("dd.MM.yyyy HH:mm")
+                : "";
+            var endTimeStr = booking.EndTime.HasValue
+                ? UtcToStudio(booking.EndTime.Value).ToString("dd.MM.yyyy HH:mm")
+                : "";
+
+            booking.Status = "cancelled";
+            await _context.SaveChangesAsync();
+
+            // === ВОЗВРАТ СЕАНСА АБОНЕМЕНТА ===
+            var bill = await _context.BillsAdvanceds
+                .FirstOrDefaultAsync(b => b.BookingUid == booking.BookingUid);
+
+            if (bill != null && bill.SubscriptionUsed == true && bill.SubscriptionUid.HasValue)
+            {
+                var subscription = await _context.UserSubscriptionsAdvanceds
+                    .FirstOrDefaultAsync(s => s.SubscriptionUid == bill.SubscriptionUid);
+
+                if (subscription != null)
+                {
+                    subscription.SessionsRemaining = (subscription.SessionsRemaining ?? 0) + 1;
+                    subscription.IsActive = true;
+                    await _context.SaveChangesAsync();
+                }
+            }
+
+            // === УВЕДОМЛЕНИЕ ===
+            try
+            {
+                var cancellationNotification = new Notification
+                {
+                    UserUid = booking.UserUid.Value,
+                    BookingUid = booking.BookingUid,
+                    NotificationType = "booking_cancelled",
+                    Title = "Бронирование отменено",
+                    Message = $"Вы отменили бронирование {itemType} \"{itemName}\" на {startTimeStr} – {endTimeStr}.",
+                    CreatedAt = StudioNowUtc(),
+                    IsRead = false
+                };
+
+                _context.Notifications.Add(cancellationNotification);
+                await _context.SaveChangesAsync();
+            }
+            catch (Exception)
+            {
+                // Отмена уже сохранена; ошибка уведомления не должна ломать ответ.
+            }
+
+            return NoContent();
+        }
+
         // PUT: api/BookingsAdvanced/{id}/reschedule
         [HttpPut("{id}/reschedule")]
         public async Task<IActionResult> RescheduleBooking(Guid id, [FromBody] AdminBookingUpdateRequest request)

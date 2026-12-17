@@ -564,22 +564,29 @@ function renderBookings(bookings, currentContainer, archiveContainer, clearBtn, 
                     e.stopPropagation();
                     if (!confirm('Вы точно хотите отменить это бронирование?')) return;
 
+                    const currentUserUid = userData.userUid || userData.uid;
+                    if (!currentUserUid) {
+                        alert('Не удалось определить пользователя. Войдите в систему заново.');
+                        return;
+                    }
+
                     try {
-                        const response = await fetch(`https://localhost:7123/api/BookingsAdvanced/${b.bookingId}/cancel`, {
+                        const response = await fetch(`https://localhost:7123/api/BookingsAdvanced/${b.bookingId}/user-cancel`, {
                             method: 'PUT',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ staffUserUid: userData.userUid })
+                            body: JSON.stringify({ userUid: currentUserUid })
                         });
 
                         if (response.ok) {
                             alert('Бронирование отменено');
                             await loadBookingsFromAPI(userData, currentContainer, archiveContainer, clearBtn);
                         } else {
-                            throw new Error('Ошибка отмены');
+                            const errText = await response.text();
+                            throw new Error(errText || 'Ошибка отмены');
                         }
                     } catch (error) {
                         console.error('Ошибка отмены:', error);
-                        alert('Не удалось отменить бронирование');
+                        alert(error.message || 'Не удалось отменить бронирование');
                     }
                 });
             }
